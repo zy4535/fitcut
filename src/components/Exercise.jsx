@@ -706,9 +706,9 @@ function LiftCoach({ lift }) {
         <Card><div style={{ textAlign: "center", color: C.faint, fontSize: 13 }}>Loading camera and pose model… first time takes a few seconds.</div></Card>
       )}
 
-      {(stage === "setup" || stage === "live") && (
+      {(stage === "loading" || stage === "setup" || stage === "live") && (
         <>
-          <div style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000" }}>
+          <div style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000", display: stage === "loading" ? "none" : "block" }}>
             <video ref={videoRef} playsInline muted style={{ width: "100%", display: "block", transform: mirror ? "scaleX(-1)" : "none" }} />
             <canvas ref={canvasRef} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", transform: mirror ? "scaleX(-1)" : "none" }} />
             {stage === "live" && (
@@ -729,6 +729,7 @@ function LiftCoach({ lift }) {
             )}
           </div>
 
+          {stage !== "loading" && (
           <Card pad={10}>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {devices.length > 1 && (
@@ -753,6 +754,7 @@ function LiftCoach({ lift }) {
               )}
             </div>
           </Card>
+          )}
 
           {stage === "setup" && (
             <div style={{ display: "flex", gap: 8 }}>
