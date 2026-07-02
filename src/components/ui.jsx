@@ -1,19 +1,20 @@
 import React from "react";
 
 export const C = {
-  bg: "#10151B", panel: "#181F27", panel2: "#1F2832", border: "#2A3540",
+  bg: "#0D1319", panel: "#151C24", panel2: "#1D2731", border: "#2B3641",
   text: "#EAF0F6", muted: "#8FA0B0", faint: "#5C6B79",
-  teal: "#3DD6C4", good: "#58C97A", warn: "#E8B339", over: "#E5604D", protein: "#7AA2F7",
+  teal: "#3DD6C4", tealDim: "#2AA396", good: "#58C97A", warn: "#E8B339", over: "#E5604D", protein: "#7AA2F7",
 };
+export const SHADOW = "0 12px 32px -20px rgba(0,0,0,0.65)";
 export const FONT_DISPLAY = "'Space Grotesk', system-ui, sans-serif";
 export const FONT_MONO = "'JetBrains Mono', ui-monospace, 'SFMono-Regular', monospace";
 export const FONT_BODY = "system-ui, -apple-system, sans-serif";
 
 export const page = { minHeight: "100vh", background: C.bg, display: "flex", justifyContent: "center", fontFamily: FONT_BODY, color: C.text };
 export const shell = { width: "100%", maxWidth: 440, minHeight: "100vh", display: "flex", flexDirection: "column", background: C.bg, position: "relative" };
-export const topbar = { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 18px 12px", borderBottom: `1px solid ${C.border}` };
+export const topbar = { position: "sticky", top: 0, zIndex: 10, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 18px 12px", borderBottom: `1px solid ${C.border}`, background: "rgba(13,19,25,0.88)", backdropFilter: "blur(10px)", WebkitBackdropFilter: "blur(10px)" };
 export const scroll = { flex: 1, overflowY: "auto", padding: "16px 16px 90px" };
-export const navbar = { position: "sticky", bottom: 0, display: "flex", borderTop: `1px solid ${C.border}`, background: "rgba(16,21,27,0.92)", backdropFilter: "blur(8px)" };
+export const navbar = { position: "sticky", bottom: 0, display: "flex", borderTop: `1px solid ${C.border}`, background: "rgba(13,19,25,0.92)", backdropFilter: "blur(10px)", WebkitBackdropFilter: "blur(10px)", paddingBottom: "env(safe-area-inset-bottom)" };
 export const navBtn = (active) => ({ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3, padding: "10px 0 12px", border: "none", background: "transparent", cursor: "pointer", color: active ? C.teal : C.faint });
 export const input = { flex: 1, width: "100%", boxSizing: "border-box", background: C.panel2, border: `1px solid ${C.border}`, borderRadius: 10, padding: "11px 12px", color: C.text, fontSize: 14, fontFamily: FONT_BODY, outline: "none" };
 export const btnPrimary = { background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "11px 16px", fontSize: 14, fontWeight: 700, fontFamily: FONT_BODY, cursor: "pointer", width: "100%" };
@@ -22,7 +23,7 @@ export const foodRow = { display: "flex", alignItems: "center", justifyContent: 
 export const iconBtn = { background: "transparent", border: "none", color: C.faint, cursor: "pointer", padding: 4, display: "flex" };
 
 export function Card({ children, pad = 14 }) {
-  return <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 14, padding: pad }}>{children}</div>;
+  return <div style={{ background: C.panel, border: `1px solid ${C.border}`, borderRadius: 14, padding: pad, boxShadow: SHADOW }}>{children}</div>;
 }
 export function Stat({ label, value, unit, accent }) {
   return (
@@ -99,9 +100,16 @@ export function Empty({ title, body, cta, onClick }) {
   );
 }
 export function Splash() {
-  return <div style={{ ...page, alignItems: "center", justifyContent: "center" }}>
-    <div style={{ color: C.muted, fontFamily: FONT_MONO, fontSize: 13 }}>loading…</div>
-  </div>;
+  return (
+    <div style={{ ...page, alignItems: "center", justifyContent: "center" }}>
+      <div style={{ textAlign: "center" }}>
+        <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 26, letterSpacing: "-0.02em" }}>
+          Fit<span style={{ color: C.teal }}>Cut</span>
+        </div>
+        <div style={{ color: C.faint, fontFamily: FONT_MONO, fontSize: 11, marginTop: 6 }}>loading your day…</div>
+      </div>
+    </div>
+  );
 }
 export function ConfigNotice() {
   return (

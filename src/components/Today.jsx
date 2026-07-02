@@ -72,15 +72,26 @@ export default function Today({ profile, targets, eaten, burned, proteinEaten, c
 }
 
 function Gauge({ frac, remaining, subtitle, color }) {
-  const pt = (f) => { const a = Math.PI * (1 - Math.min(1, Math.max(0, f))); return [100 + 80 * Math.cos(a), 100 - 80 * Math.sin(a)]; };
+  const pt = (f, r = 80) => { const a = Math.PI * (1 - Math.min(1, Math.max(0, f))); return [100 + r * Math.cos(a), 100 - r * Math.sin(a)]; };
   const [bx, by] = pt(0), [ex, ey] = pt(1), [fx, fy] = pt(frac);
+  const ticks = [0.25, 0.5, 0.75].map((f) => { const [x1, y1] = pt(f, 68); const [x2, y2] = pt(f, 60); return { x1, y1, x2, y2, k: f }; });
   return (
     <Card pad={20}>
-      <svg viewBox="0 0 200 118" style={{ width: "100%", display: "block" }}>
+      <svg viewBox="0 0 200 118" style={{ width: "100%", display: "block" }} role="img" aria-label={`${remaining} ${subtitle}`}>
+        <defs>
+          <linearGradient id="gaugeStroke" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor={color} stopOpacity="0.45" />
+            <stop offset="100%" stopColor={color} />
+          </linearGradient>
+        </defs>
         <path d={`M ${bx} ${by} A 80 80 0 0 1 ${ex} ${ey}`} fill="none" stroke={C.panel2} strokeWidth="14" strokeLinecap="round" />
-        <path d={`M ${bx} ${by} A 80 80 0 0 1 ${fx} ${fy}`} fill="none" stroke={color} strokeWidth="14" strokeLinecap="round" />
-        <text x="100" y="86" textAnchor="middle" style={{ fontFamily: FONT_MONO, fontSize: 30, fontWeight: 700, fill: color }}>{remaining}</text>
-        <text x="100" y="104" textAnchor="middle" style={{ fontFamily: FONT_BODY, fontSize: 11, fill: C.muted }}>{subtitle}</text>
+        {ticks.map((t) => <line key={t.k} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} stroke={C.border} strokeWidth="2" strokeLinecap="round" />)}
+        {frac > 0.005 && (
+          <path d={`M ${bx} ${by} A 80 80 0 0 1 ${fx} ${fy}`} fill="none" stroke="url(#gaugeStroke)" strokeWidth="14" strokeLinecap="round"
+            style={{ filter: `drop-shadow(0 0 6px ${color}55)` }} />
+        )}
+        <text x="100" y="84" textAnchor="middle" style={{ fontFamily: FONT_MONO, fontSize: 32, fontWeight: 700, fill: color }}>{remaining}</text>
+        <text x="100" y="104" textAnchor="middle" style={{ fontFamily: FONT_BODY, fontSize: 10.5, fill: C.muted }}>{subtitle}</text>
       </svg>
     </Card>
   );

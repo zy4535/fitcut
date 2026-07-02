@@ -94,3 +94,15 @@ export async function fetchRecentFoods(uid, limit = 8) {
   }
   return out;
 }
+
+// Full-history reads used by "Export my data".
+export async function fetchAllFood(uid) {
+  const { data, error } = await supabase.from("food_log").select("*").eq("user_id", uid).order("date");
+  if (error) throw error;
+  return (data || []).map(foodOut);
+}
+export async function fetchAllCardio(uid) {
+  const { data, error } = await supabase.from("cardio_log").select("*").eq("user_id", uid).order("date");
+  if (error) throw error;
+  return (data || []).map((r) => ({ id: r.id, date: r.date, activity: r.activity, detail: r.detail, kcal: Number(r.kcal) }));
+}

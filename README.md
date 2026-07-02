@@ -151,3 +151,14 @@ src/
 - A "my foods" / favorites table so staples are one tap.
 - Live realtime sync (Supabase channels) instead of refresh-on-focus.
 - Weekly trend charts and a data export.
+
+## Going public checklist
+
+Before sharing FitCut beyond friends:
+
+1. **Contact email** — edit `CONTACT_EMAIL` in `src/components/Legal.jsx` to a real address you check.
+2. **Account deletion** — in Vercel env vars add `SUPABASE_SERVICE_ROLE_KEY` (Supabase → Project Settings → API → `service_role`). Server-side only: **never** prefix it with `VITE_`. Without it, "Delete account" shows a not-configured message.
+3. **Legal review** — the Privacy Policy and Terms in `Legal.jsx` are plain-language templates matched to how the app works; have a professional review them before a genuine public launch, especially for users outside the US.
+4. **Supabase auth hardening** — in Supabase → Authentication, turn on email confirmation and set a strong minimum password length.
+5. **Custom domain (optional)** — add one in Vercel → Domains; update Supabase Auth → URL configuration to match.
+6. **Photo estimates** — remember free-tier Gemini may use submitted photos to improve Google's services; a paid key opts out. The privacy policy already discloses this.

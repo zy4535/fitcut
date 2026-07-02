@@ -92,9 +92,12 @@ export default function Tracker({ session }) {
 
         <nav style={navbar}>
           {[["today", Home, "Today"], ["food", Utensils, "Food"], ["cardio", Activity, "Cardio"], ["weight", Scale, "Weight"], ["setup", Settings, "Goal"]].map(([k, Icon, label]) => (
-            <button key={k} onClick={() => setTab(k)} style={navBtn(tab === k)}>
-              <Icon size={20} strokeWidth={tab === k ? 2.4 : 1.8} />
-              <span style={{ fontSize: 10, fontFamily: FONT_BODY }}>{label}</span>
+            <button key={k} onClick={() => setTab(k)} style={navBtn(tab === k)} aria-current={tab === k ? "page" : undefined}>
+              <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 44, height: 26, borderRadius: 999,
+                background: tab === k ? "rgba(61,214,196,0.14)" : "transparent", transition: "background-color 0.15s ease" }}>
+                <Icon size={19} strokeWidth={tab === k ? 2.4 : 1.8} />
+              </span>
+              <span style={{ fontSize: 10, fontFamily: FONT_BODY, fontWeight: tab === k ? 600 : 400 }}>{label}</span>
             </button>
           ))}
         </nav>

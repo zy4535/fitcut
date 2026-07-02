@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import { AlertTriangle, ExternalLink } from "lucide-react";
+import { AlertTriangle, ExternalLink, Download, Trash2 } from "lucide-react";
 import { supabase } from "../supabaseClient.js";
 import { C, FONT_DISPLAY, Card, Stat, Field, Label, Toggle, input, btnPrimary, btnGhost } from "./ui.jsx";
 import { ACTIVITY, deriveTargets, COMMON_TIMEZONES, deviceTimezone } from "../lib/calc.js";
+import { fetchAllFood, fetchAllCardio, fetchWeighIns } from "../lib/db.js";
+import Legal from "./Legal.jsx";
 
 export default function Setup({ profile, save }) {
   const [f, setF] = useState(profile ?? {
@@ -104,9 +106,103 @@ export default function Setup({ profile, save }) {
       )}
       <button onClick={commit} style={{ ...btnPrimary, opacity: ready && !busy ? 1 : 0.5 }}>{busy ? "Saving…" : "Save goal"}</button>
       <button onClick={() => supabase.auth.signOut()} style={btnGhost}>Sign out</button>
+
+      <AccountCard />
+
+      <div style={{ fontSize: 10.5, color: C.faint, lineHeight: 1.6, padding: "0 2px 6px", textAlign: "center" }}>
+        FitCut is a tracking tool, not medical advice. Targets are estimates — check with a doctor or dietitian before big changes.
+      </div>
     </div>
   );
 }
+
+function AccountCard() {
+  const [legal, setLegal] = useState(null);          // null | "privacy" | "terms"
+  const [confirming, setConfirming] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [busyMsg, setBusyMsg] = useState(null);      // { ok, text }
+  const [working, setWorking] = useState(false);
+
+  const exportData = async () => {
+    setWorking(true); setBusyMsg(null);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const uid = session.user.id;
+      const [{ data: profile }, weighIns, food, cardio] = await Promise.all([
+        supabase.from("profiles").select("*").eq("user_id", uid).maybeSingle(),
+        fetchWeighIns(uid), fetchAllFood(uid), fetchAllCardio(uid),
+      ]);
+      const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), email: session.user.email, profile, weighIns, food, cardio }, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `fitcut-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      setBusyMsg({ ok: true, text: "Export downloaded." });
+    } catch (e) {
+      setBusyMsg({ ok: false, text: "Export failed — check your connection and try again." });
+    } finally { setWorking(false); }
+  };
+
+  const deleteAccount = async () => {
+    if (confirmText !== "DELETE") return;
+    setWorking(true); setBusyMsg(null);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const r = await fetch("/api/delete-account", { method: "POST", headers: { Authorization: `Bearer ${session.access_token}` } });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setBusyMsg({ ok: false, text: body.error === "not_configured"
+          ? "Deletion isn't set up on this deployment yet (missing SUPABASE_SERVICE_ROLE_KEY on the server)."
+          : "Couldn't delete your account. Try again, or contact support." });
+        return;
+      }
+      await supabase.auth.signOut();   // back to the sign-in screen; the account is gone
+    } catch (e) {
+      setBusyMsg({ ok: false, text: "Couldn't delete your account. Try again, or contact support." });
+    } finally { setWorking(false); }
+  };
+
+  return (
+    <Card>
+      <Legal open={!!legal} initialTab={legal || "privacy"} onClose={() => setLegal(null)} key={legal || "closed"} />
+      <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13, color: C.muted, marginBottom: 10 }}>Account & data</div>
+
+      <button onClick={exportData} disabled={working} style={{ ...btnGhost, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, marginBottom: 8, opacity: working ? 0.6 : 1 }}>
+        <Download size={14} /> Export my data
+      </button>
+
+      {!confirming ? (
+        <button onClick={() => { setConfirming(true); setBusyMsg(null); }} style={{ ...btnGhost, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, color: C.over, borderColor: "rgba(229,96,77,0.4)" }}>
+          <Trash2 size={14} /> Delete account & all data
+        </button>
+      ) : (
+        <div style={{ background: "rgba(229,96,77,0.08)", border: "1px solid rgba(229,96,77,0.35)", borderRadius: 10, padding: 12 }}>
+          <div style={{ fontSize: 12, color: C.text, lineHeight: 1.55, marginBottom: 10 }}>
+            This permanently deletes your account and every weigh-in, food, and cardio entry. It cannot be undone. Export first if you want a copy. Type <b>DELETE</b> to confirm.
+          </div>
+          <input value={confirmText} onChange={(e) => setConfirmText(e.target.value)} placeholder="Type DELETE" style={{ ...input, marginBottom: 8 }} />
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={() => { setConfirming(false); setConfirmText(""); }} style={{ ...btnGhost, flex: 1 }}>Cancel</button>
+            <button onClick={deleteAccount} disabled={confirmText !== "DELETE" || working}
+              style={{ ...btnPrimary, flex: 1, background: C.over, color: "#fff", opacity: confirmText !== "DELETE" || working ? 0.5 : 1 }}>
+              {working ? "Deleting…" : "Delete forever"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {busyMsg && <div style={{ fontSize: 12, color: busyMsg.ok ? C.good : C.over, lineHeight: 1.5, marginTop: 10 }}>{busyMsg.text}</div>}
+
+      <div style={{ marginTop: 12, fontSize: 11, color: C.faint, textAlign: "center" }}>
+        <button onClick={() => setLegal("privacy")} style={linkBtn}>Privacy Policy</button>
+        <span style={{ margin: "0 8px" }}>·</span>
+        <button onClick={() => setLegal("terms")} style={linkBtn}>Terms of Use</button>
+      </div>
+    </Card>
+  );
+}
+const linkBtn = { background: "transparent", border: "none", padding: 0, color: C.teal, fontSize: 11, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 2 };
 
 function WarnShell({ children }) {
   return (
