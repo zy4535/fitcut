@@ -1,22 +1,23 @@
 // Exercise.jsx — FitCut "Exercise" tab (BETA)
-// Hub for training: Cardio (the existing logger, moved here) and Strength
-// (the live squat coach). Squat coach: camera → MediaPipe pose (on-device) →
-// rep counting, depth detection, tempo, voice cues, per-set depth chart and
-// analysis, plus optional set video recorded and saved ENTIRELY on-device
-// (MediaRecorder → local download; nothing is uploaded, no Supabase usage).
+// Hub: Cardio (existing logger) + Strength (live lift coaches).
+// Coaches: Squat, Deadlift, Bench — one shared engine (camera, on-device
+// MediaPipe pose, framing-armed start, voice cues, optional local video
+// recording) with per-lift state machines, metrics, charts, and analysis.
+// Everything runs on-device; no video or data ever leaves the phone.
 //
 // Requires:  npm install @mediapipe/tasks-vision   (dynamic import = own chunk)
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { HeartPulse, Dumbbell, ChevronLeft, Camera, Video, VideoOff, Volume2, VolumeX, ZoomIn, Download } from "lucide-react";
+import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff } from "lucide-react";
 import { C, FONT_DISPLAY, Card } from "./ui.jsx";
 import Cardio from "./Cardio.jsx";
 
 /* ================================================================== */
-/*  Tab root: chooser between Cardio and Strength                      */
+/*  Tab root                                                           */
 /* ================================================================== */
 export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }) {
-  const [mode, setMode] = useState(null); // null | "cardio" | "strength"
+  const [mode, setMode] = useState(null);   // null | "cardio" | "strength"
+  const [lift, setLift] = useState(null);   // null | "squat" | "deadlift" | "bench"
 
   if (mode === "cardio")
     return (
@@ -25,10 +26,26 @@ export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }
       </SubPage>
     );
 
+  if (mode === "strength" && lift)
+    return (
+      <SubPage title={`Strength · ${LIFTS[lift].label}`} onBack={() => setLift(null)}>
+        <LiftCoach key={lift} lift={lift} />
+      </SubPage>
+    );
+
   if (mode === "strength")
     return (
-      <SubPage title="Strength · Squat" onBack={() => setMode(null)}>
-        <SquatCoach />
+      <SubPage title="Strength" onBack={() => setMode(null)}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {Object.entries(LIFTS).map(([k, cfg]) => (
+            <ChooserCard key={k}
+              icon={<Dumbbell size={26} color={C.teal} />}
+              title={<>{cfg.label} <Beta /></>}
+              body={cfg.blurb}
+              onClick={() => setLift(k)}
+            />
+          ))}
+        </div>
       </SubPage>
     );
 
@@ -43,7 +60,7 @@ export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }
       <ChooserCard
         icon={<Dumbbell size={26} color={C.teal} />}
         title={<>Strength <Beta /></>}
-        body="Live squat coach — camera tracks your reps, depth, and tempo with voice cues."
+        body="Live lift coach for squat, deadlift, and bench — reps, range of motion, tempo, and voice cues from your camera."
         onClick={() => setMode("strength")}
       />
     </div>
@@ -56,10 +73,7 @@ function ChooserCard({ icon, title, body, onClick }) {
       textAlign: "left", background: C.panel, border: `1px solid ${C.border}`,
       borderRadius: 14, padding: 18, cursor: "pointer", display: "flex", gap: 14, alignItems: "center",
     }}>
-      <span style={{
-        width: 48, height: 48, borderRadius: 12, background: C.panel2,
-        display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0,
-      }}>{icon}</span>
+      <span style={{ width: 48, height: 48, borderRadius: 12, background: C.panel2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{icon}</span>
       <span>
         <span style={{ display: "block", fontSize: 16, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{title}</span>
         <span style={{ display: "block", fontSize: 12.5, color: C.muted, marginTop: 4, lineHeight: 1.5 }}>{body}</span>
@@ -69,12 +83,7 @@ function ChooserCard({ icon, title, body, onClick }) {
 }
 
 function Beta() {
-  return (
-    <span style={{
-      fontSize: 9, fontWeight: 700, letterSpacing: 0.5, background: C.warn, color: "#0b0e13",
-      borderRadius: 5, padding: "1px 5px", marginLeft: 6, verticalAlign: "middle",
-    }}>BETA</span>
-  );
+  return <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: 0.5, background: C.warn, color: "#0b0e13", borderRadius: 5, padding: "1px 5px", marginLeft: 6, verticalAlign: "middle" }}>BETA</span>;
 }
 
 function SubPage({ title, onBack, children }) {
@@ -92,10 +101,9 @@ function SubPage({ title, onBack, children }) {
 }
 
 /* ================================================================== */
-/*  Squat coach                                                        */
+/*  Geometry + landmarks                                               */
 /* ================================================================== */
-
-const LM = { L_SH: 11, R_SH: 12, L_HIP: 23, R_HIP: 24, L_KNEE: 25, R_KNEE: 26, L_ANK: 27, R_ANK: 28 };
+const LM = { L_SH: 11, R_SH: 12, L_EL: 13, R_EL: 14, L_WR: 15, R_WR: 16, L_HIP: 23, R_HIP: 24, L_KNEE: 25, R_KNEE: 26, L_ANK: 27, R_ANK: 28 };
 const BONES = [[11,12],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[11,13],[13,15],[12,14],[14,16]];
 const vis = (p) => (p && p.visibility != null ? p.visibility : 1);
 
@@ -105,18 +113,192 @@ function angleDeg(a, b, c) {
   if (!m) return 180;
   return (Math.acos(Math.min(1, Math.max(-1, (v1.x * v2.x + v1.y * v2.y) / m))) * 180) / Math.PI;
 }
-// angle of the segment from `lo` up to `hi`, measured from vertical (0° = upright)
 function segFromVertical(hi, lo) {
   return Math.abs((Math.atan2(hi.x - lo.x, -(hi.y - lo.y)) * 180) / Math.PI);
 }
 
-const STAND_ANGLE = 158, DESCENT_ANGLE = 148, ASCEND_DELTA = 12, DEPTH_EPS = 0.01;
-const ARM_FRAMES = 40;          // ~1.3s of clean framing before "please begin"
-const SHIN_FLAG = 50;           // deg from vertical → very slanted shins
-const LEAN_FLAG = 55;           // deg from vertical → heavy forward lean
-const GM_DELTA = 12;            // extra lean gained during ascent → hips shooting up
+function sideBody(lms) {
+  const L = vis(lms[LM.L_HIP]) + vis(lms[LM.L_KNEE]) + vis(lms[LM.L_ANK]);
+  const R = vis(lms[LM.R_HIP]) + vis(lms[LM.R_KNEE]) + vis(lms[LM.R_ANK]);
+  const p = L >= R
+    ? { sh: lms[LM.L_SH], hip: lms[LM.L_HIP], knee: lms[LM.L_KNEE], ankle: lms[LM.L_ANK] }
+    : { sh: lms[LM.R_SH], hip: lms[LM.R_HIP], knee: lms[LM.R_KNEE], ankle: lms[LM.R_ANK] };
+  const ok = vis(p.hip) >= 0.5 && vis(p.knee) >= 0.5 && vis(p.ankle) >= 0.5 && vis(p.sh) >= 0.5;
+  return ok ? p : null;
+}
+function sideArm(lms) {
+  const L = vis(lms[LM.L_SH]) + vis(lms[LM.L_EL]) + vis(lms[LM.L_WR]);
+  const R = vis(lms[LM.R_SH]) + vis(lms[LM.R_EL]) + vis(lms[LM.R_WR]);
+  const p = L >= R
+    ? { sh: lms[LM.L_SH], el: lms[LM.L_EL], wr: lms[LM.L_WR], hip: lms[LM.L_HIP] }
+    : { sh: lms[LM.R_SH], el: lms[LM.R_EL], wr: lms[LM.R_WR], hip: lms[LM.R_HIP] };
+  const ok = vis(p.sh) >= 0.5 && vis(p.el) >= 0.5 && vis(p.wr) >= 0.5;
+  return ok ? p : null;
+}
+function framingFullBody(lms) {
+  const needed = [LM.L_SH, LM.R_SH, LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
+  if (needed.filter((i) => vis(lms[i]) < 0.5).length > 2)
+    return "Step back or zoom out — I need to see you head to ankles.";
+  const dx = Math.abs(lms[LM.L_SH].x - lms[LM.R_SH].x);
+  const torso = Math.abs(lms[LM.L_SH].y - lms[LM.L_HIP].y) || 0.25;
+  if (dx > torso * 0.55) return "Turn 90° — I track this lift from the side.";
+  return "";
+}
 
-function SquatCoach() {
+/* ================================================================== */
+/*  Per-lift configuration                                             */
+/* ================================================================== */
+const SHIN_FLAG = 50, LEAN_FLAG = 55, GM_DELTA = 12;
+const BENCH_ROM = 90, FOREARM_FLAG = 25;
+const DL_SETUP_HIP = 125, DL_LOCK_HIP = 165, DL_LOCK_LEAN = 20;
+
+const LIFTS = {
+  squat: {
+    label: "Squat",
+    blurb: "Reps, depth to parallel, tempo, shin and torso angle checks.",
+    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height. I'll confirm when you're in frame, count reps, and call <b style={{ color: C.text }}>"Up!"</b> when you break parallel.</>,
+    pattern: "top",
+    TOP: 158, START: 148, ASCEND_DELTA: 12,
+    pick: sideBody,
+    framing: framingFullBody,
+    primary: (p) => angleDeg(p.hip, p.knee, p.ankle),
+    targetCue: "Up!",
+    hitTarget: (p) => p.hip.y >= p.knee.y - 0.01,
+    initRep: (t) => { t.depthMargin = -100; t.maxShin = 0; t.maxLean = 0; t.leanBottom = 0; t.ascLeanMax = 0; },
+    onTick: (p, t, phase, atMin) => {
+      const lean = segFromVertical(p.sh, p.hip);
+      const shin = segFromVertical(p.knee, p.ankle);
+      const thigh = Math.hypot(p.hip.x - p.knee.x, p.hip.y - p.knee.y) || 0.001;
+      t.depthMargin = Math.max(t.depthMargin, ((p.hip.y - p.knee.y) / thigh) * 100);
+      t.maxShin = Math.max(t.maxShin, shin);
+      t.maxLean = Math.max(t.maxLean, lean);
+      if (atMin) t.leanBottom = lean;
+      if (phase === "ASCENDING") t.ascLeanMax = Math.max(t.ascLeanMax, lean);
+    },
+    buildRep: (t, now) => ({
+      depth: t.targetHit, depthMargin: Math.round(t.depthMargin), minA: Math.round(t.minA),
+      downMs: Math.round(t.tBottom - t.repStart), upMs: Math.round(now - t.tBottom), ms: Math.round(now - t.repStart),
+      maxLean: Math.round(t.maxLean), maxShin: Math.round(t.maxShin),
+      gm: t.ascLeanMax - t.leanBottom > GM_DELTA,
+    }),
+    repOk: (r) => r.depth,
+    repVoice: (r, n) => (r.depth ? String(n) : `${n}. Deeper.`),
+    chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
+    chart: { kind: "margin", title: "Depth per rep — above the line = below parallel", value: (r) => r.depthMargin, ref: "parallel" },
+    notes: (reps, avgSec) => {
+      const out = [];
+      const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
+      if (!shallow.length) out.push({ tone: "good", text: `All ${reps.length} reps hit depth. Solid.` });
+      else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} stopped above parallel.` });
+      fatigueNote(out, reps, "upMs", "Concentric");
+      const margins = reps.filter((r) => r.depth).map((r) => r.depthMargin);
+      if (margins.length >= 3 && Math.max(...margins) - Math.min(...margins) > 12)
+        out.push({ tone: "warn", text: "Depth was inconsistent rep to rep — pick a depth cue and hit the same groove every time." });
+      const slanted = reps.map((r, i) => (r.maxShin > SHIN_FLAG ? i + 1 : null)).filter(Boolean);
+      if (slanted.length)
+        out.push({ tone: "warn", text: `Very slanted shins (knees far forward) on rep${slanted.length > 1 ? "s" : ""} ${slanted.join(", ")} — weight may be on your toes; try "sit back" and keep the whole foot planted.` });
+      const gm = reps.map((r, i) => (r.gm ? i + 1 : null)).filter(Boolean);
+      if (gm.length)
+        out.push({ tone: "warn", text: `Hips shot up first out of the hole on rep${gm.length > 1 ? "s" : ""} ${gm.join(", ")} — think "chest and hips rise together."` });
+      else if (reps.some((r) => r.maxLean > LEAN_FLAG))
+        out.push({ tone: "warn", text: "Heavy forward lean at the bottom — brace hard and keep your chest up." });
+      goodNote(out, avgSec);
+      return out;
+    },
+  },
+
+  bench: {
+    label: "Bench press",
+    blurb: "Reps, range of motion at the elbow, press speed, forearm stacking.",
+    setupCopy: <>Tripod 2–3 m away, <b style={{ color: C.text }}>level with the bench and side-on</b>, so your near arm — shoulder, elbow, wrist — stays visible. I track the elbow of the arm closest to the camera and call <b style={{ color: C.text }}>"Press!"</b> at full range. Honest beta note: bench is the hardest lift to track; expect rougher edges than squat.</>,
+    pattern: "top",
+    TOP: 160, START: 150, ASCEND_DELTA: 12,
+    pick: sideArm,
+    framing: (lms) => {
+      if (!sideArm(lms)) return "Adjust the camera so your near arm — shoulder, elbow, wrist — is visible.";
+      const p = sideArm(lms);
+      if (p.hip && vis(p.hip) >= 0.5 && Math.abs(p.sh.y - p.hip.y) > Math.abs(p.sh.x - p.hip.x))
+        return "Set up side-on to the bench — I should see you lying horizontally.";
+      return "";
+    },
+    primary: (p) => angleDeg(p.sh, p.el, p.wr),
+    targetCue: "Press!",
+    hitTarget: (p, t) => t.aEMA <= BENCH_ROM,
+    initRep: (t) => { t.forearmTilt = 0; },
+    onTick: (p, t, phase, atMin) => {
+      if (atMin) t.forearmTilt = segFromVertical(p.wr, p.el);
+    },
+    buildRep: (t, now) => ({
+      depth: t.targetHit, minA: Math.round(t.minA),
+      downMs: Math.round(t.tBottom - t.repStart), upMs: Math.round(now - t.tBottom), ms: Math.round(now - t.repStart),
+      forearmTilt: Math.round(t.forearmTilt),
+    }),
+    repOk: (r) => r.depth,
+    repVoice: (r, n) => (r.depth ? String(n) : `${n}. More range.`),
+    chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
+    chart: { kind: "margin", title: `Range per rep — above the line = elbow past ${BENCH_ROM}°`, value: (r) => BENCH_ROM - r.minA, ref: "full range" },
+    notes: (reps, avgSec) => {
+      const out = [];
+      const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
+      if (!shallow.length) out.push({ tone: "good", text: `Full range on all ${reps.length} reps.` });
+      else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} cut the descent short (elbow stayed above ${BENCH_ROM}°) — control the bar all the way to the chest.` });
+      fatigueNote(out, reps, "upMs", "Press speed");
+      const tilt = reps.map((r, i) => (r.forearmTilt > FOREARM_FLAG ? i + 1 : null)).filter(Boolean);
+      if (tilt.length)
+        out.push({ tone: "warn", text: `Forearm wasn't vertical at the bottom on rep${tilt.length > 1 ? "s" : ""} ${tilt.join(", ")} — the bar may be drifting; aim to stack your wrist directly over your elbow at the touch.` });
+      const mins = reps.map((r) => r.minA);
+      if (mins.length >= 3 && Math.max(...mins) - Math.min(...mins) > 15)
+        out.push({ tone: "warn", text: "Touch point / range varied a lot rep to rep — same groove every rep makes the weight feel lighter." });
+      goodNote(out, avgSec);
+      return out;
+    },
+  },
+
+  deadlift: {
+    label: "Deadlift",
+    blurb: "Reps at lockout, pull speed, hips-shooting-up detection.",
+    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height, whole body in frame. Reps count at <b style={{ color: C.text }}>lockout</b> — stand tall to finish each one. Walk to the bar after I confirm you're in frame.</>,
+    pattern: "bottom",
+    pick: sideBody,
+    framing: framingFullBody,
+    chip: (r) => `${(r.pullMs / 1000).toFixed(1)}s pull${r.locked ? "" : " · soft"}`,
+    repOk: (r) => r.locked,
+    chart: { kind: "bars", title: "Pull time per rep — rising bars = slowing down", value: (r) => r.pullMs / 1000, unit: "s" },
+    notes: (reps) => {
+      const out = [];
+      const soft = reps.map((r, i) => (!r.locked ? i + 1 : null)).filter(Boolean);
+      if (!soft.length) out.push({ tone: "good", text: `All ${reps.length} pulls finished at full lockout.` });
+      else out.push({ tone: "warn", text: `Rep${soft.length > 1 ? "s" : ""} ${soft.join(", ")} didn't reach a full stand — finish tall with hips through and shoulders back.` });
+      fatigueNote(out, reps, "pullMs", "Pull speed");
+      const hips = reps.map((r, i) => (r.hipsEarly ? i + 1 : null)).filter(Boolean);
+      if (hips.length)
+        out.push({ tone: "warn", text: `Legs straightened before your hips came through on rep${hips.length > 1 ? "s" : ""} ${hips.join(", ")} (back finished the lift) — cue "push the floor away" and keep your chest up off the floor.` });
+      if (out.length === 1 && out[0].tone === "good")
+        out.push({ tone: "good", text: "Consistent pull pattern across the set. Keep the same setup." });
+      return out;
+    },
+  },
+};
+
+function fatigueNote(out, reps, key, label) {
+  if (reps.length < 3) return;
+  const first = reps[0][key], last = reps[reps.length - 1][key];
+  if (first > 0 && last > first * 1.5)
+    out.push({ tone: "warn", text: `${label} slowed ~${Math.round((last / first - 1) * 100)}% by the last rep — real fatigue. Fine on a working set; on warm-ups it means the jump was big.` });
+}
+function goodNote(out, avgSec) {
+  if (out.length === 1 && out[0].tone === "good" && avgSec)
+    out.push({ tone: "good", text: `Average rep took ${avgSec}s with a consistent pattern. Keep the same setup next set.` });
+}
+
+/* ================================================================== */
+/*  Shared coach engine                                                */
+/* ================================================================== */
+const ARM_FRAMES = 40;
+
+function LiftCoach({ lift }) {
+  const cfg = LIFTS[lift];
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const landmarkerRef = useRef(null);
@@ -130,14 +312,17 @@ function SquatCoach() {
   const trk = useRef(null);
   const resetTracking = () => {
     trk.current = {
-      phase: "STANDING", kneeEMA: null,
-      minKnee: 180, tBottom: 0, depthHit: false, depthAnnounced: false,
-      depthMargin: -100, maxShin: 0, maxLean: 0, leanBottom: 0, ascLeanMax: 0,
-      repStart: 0, lastSpoke: 0, lastHintSpoke: 0, goodStreak: 0,
+      phase: cfg.pattern === "bottom" ? "UP" : "STANDING",
+      aEMA: null, kEMA: null,
+      minA: 999, minHip: 999, tBottom: 0, repStart: 0,
+      targetHit: false, targetAnnounced: false,
+      leanAtKnees: null,
+      lastSpoke: 0, lastHintSpoke: 0, goodStreak: 0,
     };
+    cfg.initRep?.(trk.current);
   };
 
-  const [stage, setStage] = useState("idle"); // idle | loading | setup | live | summary
+  const [stage, setStage] = useState("idle");
   const [err, setErr] = useState("");
   const [sound, setSound] = useState(true);
   const soundRef = useRef(true);
@@ -145,19 +330,17 @@ function SquatCoach() {
   const [reps, setReps] = useState([]);
   const repsRef = useRef([]);
   const [phaseLabel, setPhaseLabel] = useState("—");
-  const [depthFlash, setDepthFlash] = useState(false);
+  const [flash, setFlash] = useState(false);
   const [armed, setArmed] = useState(false);
   const armedRef = useRef(false);
   const liveRef = useRef(false);
 
-  // camera controls
   const [devices, setDevices] = useState([]);
   const [deviceId, setDeviceId] = useState("");
   const [mirror, setMirror] = useState(false);
-  const [zoomCaps, setZoomCaps] = useState(null); // {min,max,step}
+  const [zoomCaps, setZoomCaps] = useState(null);
   const [zoom, setZoom] = useState(1);
 
-  // recording
   const [recOn, setRecOn] = useState(true);
   const [videoBlob, setVideoBlob] = useState(null);
 
@@ -174,14 +357,12 @@ function SquatCoach() {
       const u = new SpeechSynthesisUtterance(text);
       u.rate = 1.12;
       window.speechSynthesis.speak(u);
-    } catch { /* best-effort */ }
+    } catch {}
   }, []);
 
-  /* ---------------- camera + model ---------------- */
+  /* ------------- camera + model ------------- */
   async function start(preferredId) {
-    setErr("");
-    setStage("loading");
-    setVideoBlob(null);
+    setErr(""); setStage("loading"); setVideoBlob(null);
     try {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       const constraints = preferredId
@@ -193,15 +374,11 @@ function SquatCoach() {
       const track = stream.getVideoTracks()[0];
       const settings = track.getSettings?.() || {};
       setMirror(settings.facingMode === "user" || /front/i.test(track.label));
-
-      // zoom capability (Android Chrome; iOS 17+ Safari on some lenses)
       const caps = track.getCapabilities?.() || {};
       if (caps.zoom && caps.zoom.max > caps.zoom.min) {
         setZoomCaps({ min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.1 });
         setZoom(settings.zoom ?? caps.zoom.min);
       } else setZoomCaps(null);
-
-      // list cameras (labels only appear after permission is granted)
       try {
         const all = await navigator.mediaDevices.enumerateDevices();
         setDevices(all.filter((d) => d.kind === "videoinput"));
@@ -248,14 +425,9 @@ function SquatCoach() {
 
   async function applyZoom(z) {
     setZoom(z);
-    const track = streamRef.current?.getVideoTracks()[0];
-    try { await track?.applyConstraints({ advanced: [{ zoom: z }] }); } catch {}
+    try { await streamRef.current?.getVideoTracks()[0]?.applyConstraints({ advanced: [{ zoom: z }] }); } catch {}
   }
-
-  function switchDevice(id) {
-    setDeviceId(id);
-    start(id); // restart the stream on the chosen lens
-  }
+  function switchDevice(id) { setDeviceId(id); start(id); }
 
   function stopCamera() {
     cancelAnimationFrame(rafRef.current);
@@ -267,15 +439,13 @@ function SquatCoach() {
     if (videoRef.current) videoRef.current.srcObject = null;
   }
 
-  /* ---------------- recording (100% on-device) ---------------- */
+  /* ------------- recording (on-device) ------------- */
   function startRecorder() {
     if (!recOn || !streamRef.current || !("MediaRecorder" in window)) return;
-    const mime = ["video/mp4", "video/webm;codecs=vp9", "video/webm"]
-      .find((m) => MediaRecorder.isTypeSupported(m));
+    const mime = ["video/mp4", "video/webm;codecs=vp9", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m));
     if (!mime) return;
     try {
-      recChunksRef.current = [];
-      recMimeRef.current = mime;
+      recChunksRef.current = []; recMimeRef.current = mime;
       const rec = new MediaRecorder(streamRef.current, { mimeType: mime });
       rec.ondataavailable = (e) => { if (e.data?.size) recChunksRef.current.push(e.data); };
       rec.start(1000);
@@ -287,9 +457,8 @@ function SquatCoach() {
     recorderRef.current = null;
     if (!rec || rec.state === "inactive") return;
     rec.onstop = () => {
-      if (keep && recChunksRef.current.length) {
+      if (keep && recChunksRef.current.length)
         setVideoBlob(new Blob(recChunksRef.current, { type: recMimeRef.current }));
-      }
       recChunksRef.current = [];
     };
     try { rec.stop(); } catch {}
@@ -299,12 +468,12 @@ function SquatCoach() {
     const ext = recMimeRef.current.includes("mp4") ? "mp4" : "webm";
     const a = document.createElement("a");
     a.href = URL.createObjectURL(videoBlob);
-    a.download = `squat-set-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-")}.${ext}`;
+    a.download = `${lift}-set-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-")}.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
   }
 
-  /* ---------------- set flow ---------------- */
+  /* ------------- set flow ------------- */
   function beginSet() {
     resetTracking();
     repsRef.current = []; setReps([]);
@@ -312,7 +481,7 @@ function SquatCoach() {
     liveRef.current = true;
     setStage("live");
     startRecorder();
-    say("Get your whole body in frame.", { force: true });
+    say(cfg.pattern === "bottom" ? "Get in frame near the bar." : "Get your whole body in frame.", { force: true });
   }
   function endSet() {
     liveRef.current = false; armedRef.current = false;
@@ -325,7 +494,7 @@ function SquatCoach() {
 
   useEffect(() => () => stopCamera(), []);
 
-  /* ---------------- per-frame loop ---------------- */
+  /* ------------- per-frame loop ------------- */
   function loop() {
     const v = videoRef.current, c = canvasRef.current;
     if (!v || !c || !landmarkerRef.current || v.readyState < 2) {
@@ -345,7 +514,7 @@ function SquatCoach() {
       drawSkeleton(ctx, lms, c.width, c.height);
       analyze(lms);
     } else {
-      setHint("No one in frame — step back so your whole body is visible.");
+      setHint("No one in frame — adjust the camera so I can see you.");
       if (trk.current) trk.current.goodStreak = 0;
     }
     rafRef.current = requestAnimationFrame(loop);
@@ -360,43 +529,23 @@ function SquatCoach() {
       ctx.beginPath(); ctx.moveTo(p.x * w, p.y * h); ctx.lineTo(q.x * w, q.y * h); ctx.stroke();
     }
     ctx.fillStyle = "#fff";
-    for (const i of Object.values(LM)) {
+    for (const i of [11,12,13,14,15,16,23,24,25,26,27,28]) {
       const p = lms[i];
       if (vis(p) < 0.4) continue;
       ctx.beginPath(); ctx.arc(p.x * w, p.y * h, 5, 0, Math.PI * 2); ctx.fill();
     }
   }
 
-  function framingIssue(lms) {
-    const needed = [LM.L_SH, LM.R_SH, LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
-    if (needed.filter((i) => vis(lms[i]) < 0.5).length > 2)
-      return "Step back or zoom out — I need to see you head to ankles.";
-    const dx = Math.abs(lms[LM.L_SH].x - lms[LM.R_SH].x);
-    const torso = Math.abs(lms[LM.L_SH].y - lms[LM.L_HIP].y) || 0.25;
-    if (dx > torso * 0.55) return "Turn 90° — I track squats from the side.";
-    return "";
-  }
-
-  function bestSide(lms) {
-    const L = vis(lms[LM.L_HIP]) + vis(lms[LM.L_KNEE]) + vis(lms[LM.L_ANK]);
-    const R = vis(lms[LM.R_HIP]) + vis(lms[LM.R_KNEE]) + vis(lms[LM.R_ANK]);
-    return L >= R
-      ? { sh: lms[LM.L_SH], hip: lms[LM.L_HIP], knee: lms[LM.L_KNEE], ankle: lms[LM.L_ANK] }
-      : { sh: lms[LM.R_SH], hip: lms[LM.R_HIP], knee: lms[LM.R_KNEE], ankle: lms[LM.R_ANK] };
-  }
-
   function analyze(lms) {
     const t = trk.current;
-    const s = bestSide(lms);
-    const issue = framingIssue(lms);
+    const issue = cfg.framing(lms);
     setHint(issue);
+    const pts = cfg.pick(lms);
 
-    const partsOk = vis(s.hip) >= 0.5 && vis(s.knee) >= 0.5 && vis(s.ankle) >= 0.5;
-
-    /* --- arming: wait for clean framing after Start set, then announce --- */
+    /* arming */
     if (liveRef.current && !armedRef.current) {
       setPhaseLabel("framing…");
-      if (!issue && partsOk) {
+      if (!issue && pts) {
         t.goodStreak++;
         if (t.goodStreak >= ARM_FRAMES) {
           armedRef.current = true; setArmed(true);
@@ -412,124 +561,122 @@ function SquatCoach() {
       }
       return;
     }
-
-    if (!partsOk) return;
-
-    const raw = angleDeg(s.hip, s.knee, s.ankle);
-    t.kneeEMA = t.kneeEMA == null ? raw : t.kneeEMA * 0.7 + raw * 0.3;
-    const knee = t.kneeEMA;
-
-    const lean = segFromVertical(s.sh, s.hip);        // torso vs vertical
-    const shin = segFromVertical(s.knee, s.ankle);    // shin vs vertical
-    const thigh = Math.hypot(s.hip.x - s.knee.x, s.hip.y - s.knee.y) || 0.001;
-    const margin = ((s.hip.y - s.knee.y) / thigh) * 100;  // >0 = hip below knee
-
+    if (!pts) return;
     if (!liveRef.current) { setPhaseLabel("ready"); return; }
+
+    if (cfg.pattern === "top") analyzeTop(pts, t);
+    else analyzeDeadlift(pts, t);
+  }
+
+  /* squat + bench: start at the top, target at the bottom */
+  function analyzeTop(pts, t) {
+    const raw = cfg.primary(pts);
+    t.aEMA = t.aEMA == null ? raw : t.aEMA * 0.7 + raw * 0.3;
+    const A = t.aEMA;
 
     switch (t.phase) {
       case "STANDING":
-        setPhaseLabel("standing");
-        if (knee < DESCENT_ANGLE) {
+        setPhaseLabel(lift === "bench" ? "lockout" : "standing");
+        if (A < cfg.START) {
           t.phase = "DESCENDING";
-          t.minKnee = knee; t.tBottom = performance.now();
-          t.depthHit = false; t.depthAnnounced = false;
-          t.depthMargin = margin; t.maxShin = shin; t.maxLean = lean;
-          t.leanBottom = lean; t.ascLeanMax = 0;
+          t.minA = A; t.tBottom = performance.now();
+          t.targetHit = false; t.targetAnnounced = false;
           t.repStart = performance.now();
+          cfg.initRep?.(t);
+          cfg.onTick?.(pts, t, t.phase, true);
         }
         break;
-
-      case "DESCENDING":
+      case "DESCENDING": {
         setPhaseLabel("down");
-        if (knee < t.minKnee) { t.minKnee = knee; t.tBottom = performance.now(); t.leanBottom = lean; }
-        t.depthMargin = Math.max(t.depthMargin, margin);
-        t.maxShin = Math.max(t.maxShin, shin);
-        t.maxLean = Math.max(t.maxLean, lean);
-        if (s.hip.y >= s.knee.y - DEPTH_EPS) {
-          if (!t.depthHit) {
-            t.depthHit = true;
-            setDepthFlash(true); setTimeout(() => setDepthFlash(false), 600);
-          }
-          if (!t.depthAnnounced) { t.depthAnnounced = true; say("Up!", { force: true }); }
+        const atMin = A < t.minA;
+        if (atMin) { t.minA = A; t.tBottom = performance.now(); }
+        cfg.onTick?.(pts, t, t.phase, atMin);
+        if (cfg.hitTarget(pts, t)) {
+          if (!t.targetHit) { t.targetHit = true; setFlash(true); setTimeout(() => setFlash(false), 600); }
+          if (!t.targetAnnounced) { t.targetAnnounced = true; say(cfg.targetCue, { force: true }); }
         }
-        if (knee > t.minKnee + ASCEND_DELTA) t.phase = "ASCENDING";
+        if (A > t.minA + cfg.ASCEND_DELTA) t.phase = "ASCENDING";
         break;
-
+      }
       case "ASCENDING":
         setPhaseLabel("up");
-        t.maxShin = Math.max(t.maxShin, shin);
-        t.maxLean = Math.max(t.maxLean, lean);
-        t.ascLeanMax = Math.max(t.ascLeanMax, lean);
-        if (knee < t.minKnee) { t.minKnee = knee; t.tBottom = performance.now(); t.phase = "DESCENDING"; break; }
-        if (knee >= STAND_ANGLE) {
-          const now = performance.now();
-          const rep = {
-            depth: t.depthHit,
-            depthMargin: Math.round(t.depthMargin),
-            minKnee: Math.round(t.minKnee),
-            downMs: Math.round(t.tBottom - t.repStart),
-            upMs: Math.round(now - t.tBottom),
-            ms: Math.round(now - t.repStart),
-            maxLean: Math.round(t.maxLean),
-            maxShin: Math.round(t.maxShin),
-            gm: t.ascLeanMax - t.leanBottom > GM_DELTA,
-          };
+        cfg.onTick?.(pts, t, t.phase, false);
+        if (A < t.minA) { t.minA = A; t.tBottom = performance.now(); t.phase = "DESCENDING"; break; }
+        if (A >= cfg.TOP) {
+          const rep = cfg.buildRep(t, performance.now());
           repsRef.current = [...repsRef.current, rep];
           setReps(repsRef.current);
-          const n = repsRef.current.length;
-          say(rep.depth ? String(n) : `${n}. Deeper.`, { force: true });
+          say(cfg.repVoice(rep, repsRef.current.length), { force: true });
           t.phase = "STANDING";
         }
         break;
     }
   }
 
-  /* ---------------- summary helpers ---------------- */
-  const depthReps = reps.filter((r) => r.depth).length;
-  const avgSec = reps.length ? (reps.reduce((a, r) => a + r.ms, 0) / reps.length / 1000).toFixed(1) : null;
+  /* deadlift: start standing, rep = pull from the floor to lockout */
+  function analyzeDeadlift(pts, t) {
+    const rawHip = angleDeg(pts.sh, pts.hip, pts.knee);
+    const rawKnee = angleDeg(pts.hip, pts.knee, pts.ankle);
+    t.aEMA = t.aEMA == null ? rawHip : t.aEMA * 0.7 + rawHip * 0.3;
+    t.kEMA = t.kEMA == null ? rawKnee : t.kEMA * 0.7 + rawKnee * 0.3;
+    const hipA = t.aEMA, kneeA = t.kEMA;
+    const lean = segFromVertical(pts.sh, pts.hip);
 
-  function analysisNotes() {
-    if (!reps.length) return [];
-    const out = [];
-    const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
-    if (!shallow.length) out.push({ tone: "good", text: `All ${reps.length} reps hit depth. Solid.` });
-    else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} stopped above parallel — the shallowest was ${Math.min(...reps.map((r) => r.depthMargin))}% of thigh length short.` });
-
-    if (reps.length >= 3) {
-      const firstUp = reps[0].upMs, lastUp = reps[reps.length - 1].upMs;
-      if (lastUp > firstUp * 1.5)
-        out.push({ tone: "warn", text: `Concentric slowed ~${Math.round((lastUp / firstUp - 1) * 100)}% by the last rep — real fatigue. If this was a working set, that's fine; on warm-ups it suggests the jump was big.` });
-      const margins = reps.filter((r) => r.depth).map((r) => r.depthMargin);
-      if (margins.length >= 3 && Math.max(...margins) - Math.min(...margins) > 12)
-        out.push({ tone: "warn", text: "Depth was inconsistent rep to rep — pick a depth cue (e.g. box height or a spot on the mirror) and hit the same groove each rep." });
+    switch (t.phase) {
+      case "UP":
+        setPhaseLabel("standing");
+        if (hipA < DL_SETUP_HIP && lean > 35) { t.phase = "DOWN"; t.minHip = hipA; }
+        break;
+      case "DOWN":
+        setPhaseLabel("setup");
+        t.minHip = Math.min(t.minHip, hipA);
+        if (hipA > t.minHip + 12) {
+          t.phase = "PULLING";
+          t.repStart = performance.now();
+          t.leanAtKnees = null;
+        }
+        break;
+      case "PULLING":
+        setPhaseLabel("pull");
+        if (t.leanAtKnees == null && kneeA >= 150) t.leanAtKnees = lean;
+        if (hipA >= DL_LOCK_HIP && lean <= DL_LOCK_LEAN) {
+          countPull(t, true);
+          t.phase = "UP";
+        } else if (hipA < t.minHip + 8) {
+          // sank back to the floor without finishing — soft rep
+          countPull(t, false);
+          t.phase = "DOWN";
+          t.minHip = hipA;
+        }
+        break;
     }
-
-    const slanted = reps.map((r, i) => (r.maxShin > SHIN_FLAG ? i + 1 : null)).filter(Boolean);
-    if (slanted.length)
-      out.push({ tone: "warn", text: `Very slanted shins (knees traveling far forward) on rep${slanted.length > 1 ? "s" : ""} ${slanted.join(", ")} — weight may be drifting onto your toes. Try "sit back" as a cue and keep the whole foot planted.` });
-
-    const gm = reps.map((r, i) => (r.gm ? i + 1 : null)).filter(Boolean);
-    if (gm.length)
-      out.push({ tone: "warn", text: `Hips shot up first out of the hole on rep${gm.length > 1 ? "s" : ""} ${gm.join(", ")} (good-morning pattern) — think "chest and hips rise together."` });
-    else if (reps.some((r) => r.maxLean > LEAN_FLAG))
-      out.push({ tone: "warn", text: "Noticeable forward lean at the bottom — brace hard and keep your chest up out of the hole." });
-
-    if (out.length === 1 && out[0].tone === "good")
-      out.push({ tone: "good", text: `Average rep took ${avgSec}s with a consistent pattern. Keep the same setup next set.` });
-    return out;
   }
+  function countPull(t, locked) {
+    const rep = {
+      locked,
+      pullMs: Math.round(performance.now() - t.repStart),
+      hipsEarly: t.leanAtKnees != null && t.leanAtKnees > 45,
+    };
+    repsRef.current = [...repsRef.current, rep];
+    setReps(repsRef.current);
+    const n = repsRef.current.length;
+    say(locked ? String(n) : `${n}. Lock it out.`, { force: true });
+    if (locked) { setFlash(true); setTimeout(() => setFlash(false), 600); }
+  }
+
+  /* ------------- summary ------------- */
+  const okReps = reps.filter((r) => cfg.repOk(r)).length;
+  const msKey = cfg.pattern === "bottom" ? "pullMs" : "ms";
+  const avgSec = reps.length ? (reps.reduce((a, r) => a + r[msKey], 0) / reps.length / 1000).toFixed(1) : null;
 
   /* ================================ render ================================ */
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {/* header row */}
       <Card>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>Squat coach</div>
-            <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>
-              Side view · whole body in frame · video never leaves your phone
-            </div>
+            <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{cfg.label} coach</div>
+            <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>On-device tracking · video never leaves your phone</div>
           </div>
           {(stage === "setup" || stage === "live") && (
             <button onClick={() => setSound((x) => !x)} style={{ background: "transparent", border: `1px solid ${C.border}`, borderRadius: 10, color: sound ? C.teal : C.faint, padding: 8, cursor: "pointer", display: "flex" }}>
@@ -542,13 +689,7 @@ function SquatCoach() {
       {stage === "idle" && (
         <Card>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6 }}>
-              Phone on the tripod, 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height.
-              After you tap Start set, I'll tell you when your body is in frame, then count reps,
-              call <b style={{ color: C.text }}>"Up!"</b> at depth, and break the set down afterward.
-              If you can't get far enough away, pick your phone's <b style={{ color: C.text }}>ultra-wide (0.5×)</b> lens
-              from the camera menu once it's open.
-            </div>
+            <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6 }}>{cfg.setupCopy}</div>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: C.text, cursor: "pointer" }}>
               <input type="checkbox" checked={recOn} onChange={(e) => setRecOn(e.target.checked)} style={{ accentColor: C.teal }} />
               Record the set so I can save the video to my phone
@@ -570,15 +711,10 @@ function SquatCoach() {
           <div style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000" }}>
             <video ref={videoRef} playsInline muted style={{ width: "100%", display: "block", transform: mirror ? "scaleX(-1)" : "none" }} />
             <canvas ref={canvasRef} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", transform: mirror ? "scaleX(-1)" : "none" }} />
-
             {stage === "live" && (
               <div style={{ position: "absolute", top: 10, left: 12 }}>
-                <div style={{ fontSize: 56, fontWeight: 900, color: "#fff", textShadow: "0 2px 10px rgba(0,0,0,0.8)", lineHeight: 1, fontFamily: FONT_DISPLAY }}>
-                  {reps.length}
-                </div>
-                <div style={{ fontSize: 12, color: "#cfd6e4", textShadow: "0 1px 6px rgba(0,0,0,0.8)" }}>
-                  {armed ? phaseLabel : "waiting for framing"}
-                </div>
+                <div style={{ fontSize: 56, fontWeight: 900, color: "#fff", textShadow: "0 2px 10px rgba(0,0,0,0.8)", lineHeight: 1, fontFamily: FONT_DISPLAY }}>{reps.length}</div>
+                <div style={{ fontSize: 12, color: "#cfd6e4", textShadow: "0 1px 6px rgba(0,0,0,0.8)" }}>{armed ? phaseLabel : "waiting for framing"}</div>
               </div>
             )}
             {stage === "live" && recorderRef.current && (
@@ -587,15 +723,12 @@ function SquatCoach() {
                 <span style={{ fontSize: 10, color: "#fff", fontWeight: 700 }}>REC</span>
               </div>
             )}
-            {depthFlash && <div style={{ position: "absolute", inset: 0, border: `6px solid ${C.good}`, borderRadius: 14, pointerEvents: "none" }} />}
+            {flash && <div style={{ position: "absolute", inset: 0, border: `6px solid ${C.good}`, borderRadius: 14, pointerEvents: "none" }} />}
             {hint && (
-              <div style={{ position: "absolute", bottom: 10, left: "50%", transform: "translateX(-50%)", background: "rgba(15,17,21,0.85)", color: C.warn, fontSize: 12, padding: "6px 12px", borderRadius: 999, whiteSpace: "nowrap", maxWidth: "92%", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {hint}
-              </div>
+              <div style={{ position: "absolute", bottom: 10, left: "50%", transform: "translateX(-50%)", background: "rgba(15,17,21,0.85)", color: C.warn, fontSize: 12, padding: "6px 12px", borderRadius: 999, whiteSpace: "nowrap", maxWidth: "92%", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</div>
             )}
           </div>
 
-          {/* camera controls */}
           <Card pad={10}>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {devices.length > 1 && (
@@ -603,9 +736,7 @@ function SquatCoach() {
                   <Camera size={15} color={C.faint} />
                   <select value={deviceId} onChange={(e) => switchDevice(e.target.value)}
                     style={{ flex: 1, background: C.panel2, color: C.text, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 10px", fontSize: 12.5 }}>
-                    {devices.map((d, i) => (
-                      <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>
-                    ))}
+                    {devices.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}
                   </select>
                 </div>
               )}
@@ -618,9 +749,7 @@ function SquatCoach() {
                 </div>
               )}
               {devices.length <= 1 && !zoomCaps && (
-                <div style={{ fontSize: 11.5, color: C.faint }}>
-                  This browser doesn't expose zoom or extra lenses — physically moving the tripod is the fallback.
-                </div>
+                <div style={{ fontSize: 11.5, color: C.faint }}>This browser doesn't expose zoom or extra lenses — physically moving the tripod is the fallback.</div>
               )}
             </div>
           </Card>
@@ -630,15 +759,11 @@ function SquatCoach() {
               <button onClick={beginSet} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
                 Start set {recOn ? "· rec" : ""}
               </button>
-              <button onClick={() => { stopCamera(); setStage("idle"); }} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>
-                Cancel
-              </button>
+              <button onClick={() => { stopCamera(); setStage("idle"); }} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>Cancel</button>
             </div>
           )}
           {stage === "live" && (
-            <button onClick={endSet} style={{ background: C.over, color: "#1a0505", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
-              End set
-            </button>
+            <button onClick={endSet} style={{ background: C.over, color: "#1a0505", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>End set</button>
           )}
         </>
       )}
@@ -647,37 +772,30 @@ function SquatCoach() {
         <Card>
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>Set summary</div>
-
             {reps.length === 0 ? (
-              <div style={{ fontSize: 13, color: C.muted }}>No reps detected. Check the framing (side view, head to ankles) and run another set.</div>
+              <div style={{ fontSize: 13, color: C.muted }}>No reps detected. Check the framing and run another set.</div>
             ) : (
               <>
                 <div style={{ display: "flex", gap: 22 }}>
                   <SumStat label="Reps" value={reps.length} />
-                  <SumStat label="To depth" value={`${depthReps}/${reps.length}`} color={depthReps === reps.length ? C.good : C.warn} />
-                  <SumStat label="Avg tempo" value={`${avgSec}s`} />
+                  <SumStat label={cfg.pattern === "bottom" ? "Locked out" : "Full range"} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
+                  <SumStat label={cfg.pattern === "bottom" ? "Avg pull" : "Avg tempo"} value={`${avgSec}s`} />
                 </div>
-
-                <DepthChart reps={reps} />
-
+                <RepChart reps={reps} cfg={cfg} />
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {reps.map((r, i) => (
-                    <span key={i} style={{ fontSize: 11, padding: "4px 8px", borderRadius: 8, border: `1px solid ${r.depth ? C.good : C.warn}`, color: r.depth ? C.good : C.warn, fontFamily: FONT_DISPLAY }}>
-                      #{i + 1} · {(r.downMs / 1000).toFixed(1)}↓ {(r.upMs / 1000).toFixed(1)}↑
+                    <span key={i} style={{ fontSize: 11, padding: "4px 8px", borderRadius: 8, border: `1px solid ${cfg.repOk(r) ? C.good : C.warn}`, color: cfg.repOk(r) ? C.good : C.warn, fontFamily: FONT_DISPLAY }}>
+                      #{i + 1} · {cfg.chip(r)}
                     </span>
                   ))}
                 </div>
-
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {analysisNotes().map((n, i) => (
-                    <div key={i} style={{ fontSize: 12.5, lineHeight: 1.55, color: n.tone === "good" ? C.good : C.warn, background: C.panel2, borderRadius: 10, padding: "9px 12px" }}>
-                      {n.text}
-                    </div>
+                  {cfg.notes(reps, avgSec).map((n, i) => (
+                    <div key={i} style={{ fontSize: 12.5, lineHeight: 1.55, color: n.tone === "good" ? C.good : C.warn, background: C.panel2, borderRadius: 10, padding: "9px 12px" }}>{n.text}</div>
                   ))}
                 </div>
               </>
             )}
-
             {videoBlob && (
               <button onClick={saveVideo} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: C.panel2, color: C.text, border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 16px", fontSize: 13.5, fontWeight: 600, cursor: "pointer" }}>
                 <Download size={16} /> Save set video to this device ({(videoBlob.size / 1048576).toFixed(1)} MB)
@@ -688,14 +806,9 @@ function SquatCoach() {
                 <VideoOff size={13} /> Recording wasn't available in this browser.
               </div>
             )}
-
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => start(deviceId || undefined)} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
-                New set
-              </button>
-              <button onClick={() => setStage("idle")} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>
-                Done
-              </button>
+              <button onClick={() => start(deviceId || undefined)} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>New set</button>
+              <button onClick={() => setStage("idle")} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>Done</button>
             </div>
           </div>
         </Card>
@@ -713,35 +826,61 @@ function SumStat({ label, value, color }) {
   );
 }
 
-/* Depth per rep: bars of hip-below-knee margin (% of thigh length).
-   0 line = parallel; above the line = below parallel (good). */
-function DepthChart({ reps }) {
+/* Two chart kinds:
+   "margin" — bars around a dashed baseline (squat depth, bench range)
+   "bars"   — plain bars from zero (deadlift pull time)               */
+function RepChart({ reps, cfg }) {
+  const { kind, title, value, ref, unit } = cfg.chart;
   const W = 320, H = 120, padL = 6, padB = 16;
   const bw = Math.min(30, (W - padL * 2) / reps.length - 6);
-  const clamp = (v) => Math.max(-25, Math.min(25, v));
-  const y0 = (H - padB) / 2 + 8; // parallel line
-  const scale = (y0 - 10) / 25;
+  const vals = reps.map(value);
+
   return (
     <div>
-      <div style={{ fontSize: 11.5, color: C.faint, marginBottom: 6 }}>
-        Depth per rep — above the line = below parallel
-      </div>
+      <div style={{ fontSize: 11.5, color: C.faint, marginBottom: 6 }}>{title}</div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-        <line x1={padL} x2={W - padL} y1={y0} y2={y0} stroke={C.border} strokeWidth="1.5" strokeDasharray="4 4" />
-        <text x={W - padL} y={y0 - 5} fontSize="9" fill={C.faint} textAnchor="end">parallel</text>
-        {reps.map((r, i) => {
-          const v = clamp(r.depthMargin);
-          const h = Math.max(2, Math.abs(v) * scale);
-          const x = padL + i * ((W - padL * 2) / reps.length) + 4;
-          const y = v >= 0 ? y0 - h : y0;
-          const col = r.depth ? C.good : C.warn;
+        {kind === "margin" ? (() => {
+          const y0 = (H - padB) / 2 + 8;
+          const scale = (y0 - 10) / 25;
           return (
-            <g key={i}>
-              <rect x={x} y={y} width={bw} height={h} rx="3" fill={col} opacity="0.85" />
-              <text x={x + bw / 2} y={H - 3} fontSize="9" fill={C.faint} textAnchor="middle">{i + 1}</text>
-            </g>
+            <>
+              <line x1={padL} x2={W - padL} y1={y0} y2={y0} stroke={C.border} strokeWidth="1.5" strokeDasharray="4 4" />
+              <text x={W - padL} y={y0 - 5} fontSize="9" fill={C.faint} textAnchor="end">{ref}</text>
+              {vals.map((raw, i) => {
+                const v = Math.max(-25, Math.min(25, raw));
+                const h = Math.max(2, Math.abs(v) * scale);
+                const x = padL + i * ((W - padL * 2) / reps.length) + 4;
+                const y = v >= 0 ? y0 - h : y0;
+                const col = cfg.repOk(reps[i]) ? C.good : C.warn;
+                return (
+                  <g key={i}>
+                    <rect x={x} y={y} width={bw} height={h} rx="3" fill={col} opacity="0.85" />
+                    <text x={x + bw / 2} y={H - 3} fontSize="9" fill={C.faint} textAnchor="middle">{i + 1}</text>
+                  </g>
+                );
+              })}
+            </>
           );
-        })}
+        })() : (() => {
+          const maxV = Math.max(...vals, 0.1);
+          const y0 = H - padB;
+          return (
+            <>
+              {vals.map((v, i) => {
+                const h = Math.max(3, (v / maxV) * (y0 - 18));
+                const x = padL + i * ((W - padL * 2) / reps.length) + 4;
+                const col = cfg.repOk(reps[i]) ? C.good : C.warn;
+                return (
+                  <g key={i}>
+                    <rect x={x} y={y0 - h} width={bw} height={h} rx="3" fill={col} opacity="0.85" />
+                    <text x={x + bw / 2} y={y0 - h - 4} fontSize="8.5" fill={C.muted} textAnchor="middle">{v.toFixed(1)}{unit}</text>
+                    <text x={x + bw / 2} y={H - 3} fontSize="9" fill={C.faint} textAnchor="middle">{i + 1}</text>
+                  </g>
+                );
+              })}
+            </>
+          );
+        })()}
       </svg>
     </div>
   );
