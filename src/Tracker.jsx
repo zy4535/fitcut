@@ -8,6 +8,7 @@ import Food from "./components/Food.jsx";
 import Cardio from "./components/Cardio.jsx";
 import Weight from "./components/Weight.jsx";
 import Setup from "./components/Setup.jsx";
+import Exercise from "./components/Exercise.jsx"
 
 export default function Tracker({ session }) {
   const uid = session.user.id;
@@ -88,16 +89,20 @@ export default function Tracker({ session }) {
           {tab === "cardio" && <Cardio {...{ weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, del: onDelCardio }} />}
           {tab === "weight" && <Weight {...{ weighIns, profile, addWeigh: onAddWeigh }} />}
           {tab === "setup" && <Setup {...{ profile, save: onSaveProfile }} />}
+          {tab === "exercise" && <Exercise />}
         </main>
 
         <nav style={navbar}>
-          {[["today", Home, "Today"], ["food", Utensils, "Food"], ["cardio", Activity, "Cardio"], ["weight", Scale, "Weight"], ["setup", Settings, "Goal"]].map(([k, Icon, label]) => (
+          {[["today", Home, "Today"], ["food", Utensils, "Food"], ["cardio", Activity, "Cardio"], ["weight", Scale, "Weight"], ["setup", Settings, "Goal"], ["exercise", Dumbbell, "Exercise"]].map(([k, Icon, label]) => (
             <button key={k} onClick={() => setTab(k)} style={navBtn(tab === k)} aria-current={tab === k ? "page" : undefined}>
               <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 44, height: 26, borderRadius: 999,
                 background: tab === k ? "rgba(61,214,196,0.14)" : "transparent", transition: "background-color 0.15s ease" }}>
                 <Icon size={19} strokeWidth={tab === k ? 2.4 : 1.8} />
               </span>
-              <span style={{ fontSize: 10, fontFamily: FONT_BODY, fontWeight: tab === k ? 600 : 400 }}>{label}</span>
+              <span style={{ fontSize: 10, fontFamily: FONT_BODY, fontWeight: tab === k ? 600 : 400 }}>{label}{k === "exercise" && (
+  <span style={{ fontSize: 8, fontWeight: 700, background: "#fbbf24",
+    color: "#0b0e13", borderRadius: 4, padding: "0 3px", marginLeft: 3 }}>β</span>
+)}</span>
             </button>
           ))}
         </nav>
