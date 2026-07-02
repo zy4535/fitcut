@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Home, Utensils, Activity, Scale, Settings, TrendingUp, TrendingDown, Dumbbell } from "lucide-react";
+import { Home, Utensils, Scale, Settings, TrendingUp, TrendingDown, Dumbbell } from "lucide-react";
 import { C, FONT_DISPLAY, FONT_MONO, FONT_BODY, page, shell, topbar, scroll, navbar, navBtn, Splash } from "./components/ui.jsx";
 import { deriveTargets, todayStr, round, setTimezone } from "./lib/calc.js";
 import * as db from "./lib/db.js";
 import Today from "./components/Today.jsx";
 import Food from "./components/Food.jsx";
-import Cardio from "./components/Cardio.jsx";
 import Weight from "./components/Weight.jsx";
 import Setup from "./components/Setup.jsx";
 import Exercise from "./components/Exercise.jsx"
@@ -86,14 +85,14 @@ export default function Tracker({ session }) {
         <main style={scroll}>
           {tab === "today" && <Today {...{ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab }} />}
           {tab === "food" && <Food {...{ todayFood: food, recentFoods, targets, burned, addFood: onAddFood, del: onDelFood }} />}
-          {tab === "cardio" && <Cardio {...{ weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, del: onDelCardio }} />}
+
           {tab === "weight" && <Weight {...{ weighIns, profile, addWeigh: onAddWeigh }} />}
           {tab === "setup" && <Setup {...{ profile, save: onSaveProfile }} />}
-          {tab === "exercise" && <Exercise />}
+          {tab === "exercise" && <Exercise {...{ weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio }} />}
         </main>
 
         <nav style={navbar}>
-          {[["today", Home, "Today"], ["food", Utensils, "Food"], ["cardio", Activity, "Cardio"], ["weight", Scale, "Weight"], ["setup", Settings, "Goal"], ["exercise", Dumbbell, "Exercise"]].map(([k, Icon, label]) => (
+          {[["today", Home, "Today"], ["food", Utensils, "Food"], ["exercise", Dumbbell, "Exercise"], ["weight", Scale, "Weight"], ["setup", Settings, "Goal"]].map(([k, Icon, label]) => (
             <button key={k} onClick={() => setTab(k)} style={navBtn(tab === k)} aria-current={tab === k ? "page" : undefined}>
               <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 44, height: 26, borderRadius: 999,
                 background: tab === k ? "rgba(61,214,196,0.14)" : "transparent", transition: "background-color 0.15s ease" }}>
