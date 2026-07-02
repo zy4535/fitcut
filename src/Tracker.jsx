@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Home, Utensils, Activity, Scale, Settings, TrendingUp, TrendingDown } from "lucide-react";
+import { Home, Utensils, Activity, Scale, Settings, TrendingUp, TrendingDown, Dumbbell } from "lucide-react";
 import { C, FONT_DISPLAY, FONT_MONO, FONT_BODY, page, shell, topbar, scroll, navbar, navBtn, Splash } from "./components/ui.jsx";
 import { deriveTargets, todayStr, round, setTimezone } from "./lib/calc.js";
 import * as db from "./lib/db.js";
