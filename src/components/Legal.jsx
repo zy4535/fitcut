@@ -7,7 +7,7 @@ import { C, FONT_DISPLAY, Card, Toggle } from "./ui.jsx";
 // match how FitCut actually works, but they are NOT legal advice. If you take
 // this app truly public (especially outside the US), have a professional
 // review them.
-export const CONTACT_EMAIL = "you@example.com";   // ← change to a real address you check
+export const CONTACT_EMAIL = "jeffzongxiyang@gmail.com";   // ← change to a real address you check
 const LAST_UPDATED = "July 2, 2026";
 // ────────────────────────────────────────────────────────────────────────────
 
