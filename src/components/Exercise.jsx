@@ -156,7 +156,7 @@ const LIFTS = {
   squat: {
     label: "Squat",
     blurb: "Reps, depth to parallel, tempo, shin and torso angle checks.",
-    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height. I'll confirm when you're in frame, count reps, and call <b style={{ color: C.text }}>"Up!"</b> when you break parallel.</>,
+    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height. Only shoulders-to-ankles need to be in frame — the head can be cut off. If the plates hide your hips, angle the camera ~15° toward your front. I'll confirm when you're in frame, count reps, and call <b style={{ color: C.text }}>"Up!"</b> when you break parallel.</>,
     pattern: "top",
     TOP: 158, START: 148, ASCEND_DELTA: 12,
     pick: sideBody,
@@ -257,7 +257,7 @@ const LIFTS = {
   deadlift: {
     label: "Deadlift",
     blurb: "Reps at lockout, pull speed, hips-shooting-up detection.",
-    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height, whole body in frame. Reps count at <b style={{ color: C.text }}>lockout</b> — stand tall to finish each one. Walk to the bar after I confirm you're in frame.</>,
+    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height, shoulders to ankles in frame. If the plates hide your hips, angle the camera ~15° toward your front. Reps count at <b style={{ color: C.text }}>lockout</b> — stand tall to finish each one. Walk to the bar after I confirm you're in frame.</>,
     pattern: "bottom",
     pick: sideBody,
     framing: framingFullBody,
@@ -308,8 +308,10 @@ function LiftCoach({ lift }) {
   const recorderRef = useRef(null);
   const recChunksRef = useRef([]);
   const recMimeRef = useRef("");
+  const recCanvasRef = useRef(null); // offscreen canvas: video + overlay burned in
 
   const trk = useRef(null);
+  const lockRef = useRef({ pos: null, miss: 0 }); // sticks to the lifter once armed
   const resetTracking = () => {
     trk.current = {
       phase: cfg.pattern === "bottom" ? "UP" : "STANDING",
@@ -365,9 +367,11 @@ function LiftCoach({ lift }) {
     setErr(""); setStage("loading"); setVideoBlob(null);
     try {
       streamRef.current?.getTracks().forEach((t) => t.stop());
+      // 4:3 uses the camera's full sensor (widest view); 9:16 crops it
+      const vidOpts = { width: { ideal: 1280 }, height: { ideal: 960 }, aspectRatio: { ideal: 4 / 3 } };
       const constraints = preferredId
-        ? { video: { deviceId: { exact: preferredId }, width: { ideal: 720 }, height: { ideal: 1280 } }, audio: false }
-        : { video: { facingMode: "environment", width: { ideal: 720 }, height: { ideal: 1280 } }, audio: false };
+        ? { video: { deviceId: { exact: preferredId }, ...vidOpts }, audio: false }
+        : { video: { facingMode: "environment", ...vidOpts }, audio: false };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       streamRef.current = stream;
 
@@ -398,11 +402,11 @@ function LiftCoach({ lift }) {
         landmarkerRef.current = await PoseLandmarker.createFromOptions(files, {
           baseOptions: {
             modelAssetPath:
-              "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+              "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
             delegate: "GPU",
           },
           runningMode: "VIDEO",
-          numPoses: 1,
+          numPoses: 3,   // see pickPerson: we lock onto the lifter and ignore passers-by
         });
       }
 
@@ -446,11 +450,23 @@ function LiftCoach({ lift }) {
     if (!mime) return;
     try {
       recChunksRef.current = []; recMimeRef.current = mime;
-      const rec = new MediaRecorder(streamRef.current, { mimeType: mime });
+      // record a composite canvas so the skeleton + rep count are in the file;
+      // fall back to the raw camera stream if canvas capture isn't supported
+      let src = streamRef.current;
+      const v = videoRef.current;
+      try {
+        if (v && v.videoWidth && typeof document.createElement("canvas").captureStream === "function") {
+          const rc = document.createElement("canvas");
+          rc.width = v.videoWidth; rc.height = v.videoHeight;
+          recCanvasRef.current = rc;
+          src = rc.captureStream(30);
+        }
+      } catch { recCanvasRef.current = null; }
+      const rec = new MediaRecorder(src, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
       rec.ondataavailable = (e) => { if (e.data?.size) recChunksRef.current.push(e.data); };
       rec.start(1000);
       recorderRef.current = rec;
-    } catch { recorderRef.current = null; }
+    } catch { recorderRef.current = null; recCanvasRef.current = null; }
   }
   function stopRecorder(keep) {
     const rec = recorderRef.current;
@@ -462,6 +478,7 @@ function LiftCoach({ lift }) {
       recChunksRef.current = [];
     };
     try { rec.stop(); } catch {}
+    recCanvasRef.current = null;
   }
   function saveVideo() {
     if (!videoBlob) return;
@@ -478,6 +495,7 @@ function LiftCoach({ lift }) {
     resetTracking();
     repsRef.current = []; setReps([]);
     armedRef.current = false; setArmed(false);
+    lockRef.current = { pos: null, miss: 0 };
     liveRef.current = true;
     setStage("live");
     startRecorder();
@@ -509,7 +527,7 @@ function LiftCoach({ lift }) {
     try { result = landmarkerRef.current.detectForVideo(v, performance.now()); }
     catch { rafRef.current = requestAnimationFrame(loop); return; }
 
-    const lms = result?.landmarks?.[0];
+    const lms = pickPerson(result?.landmarks || []);
     if (lms) {
       drawSkeleton(ctx, lms, c.width, c.height);
       analyze(lms);
@@ -517,7 +535,66 @@ function LiftCoach({ lift }) {
       setHint("No one in frame — adjust the camera so I can see you.");
       if (trk.current) trk.current.goodStreak = 0;
     }
+
+    // burn video + skeleton + rep count into the recording
+    const rc = recCanvasRef.current;
+    if (rc && recorderRef.current) {
+      const rctx = rc.getContext("2d");
+      rctx.drawImage(v, 0, 0, rc.width, rc.height);
+      if (lms) drawSkeleton(rctx, lms, rc.width, rc.height);
+      const n = repsRef.current.length;
+      rctx.font = `900 ${Math.round(rc.height * 0.07)}px system-ui, sans-serif`;
+      rctx.fillStyle = "rgba(0,0,0,0.55)";
+      rctx.fillRect(0, 0, Math.round(rc.height * 0.16), Math.round(rc.height * 0.11));
+      rctx.fillStyle = "#fff";
+      rctx.fillText(String(n), Math.round(rc.height * 0.035), Math.round(rc.height * 0.085));
+    }
     rafRef.current = requestAnimationFrame(loop);
+  }
+
+  /* Choose which detected person to track. Before lock: the largest pose
+     (the lifter fills the frame; passers-by are smaller). After the
+     "please begin" confirmation we lock onto that person's position and,
+     every frame, keep only the pose nearest the lock — anyone else in the
+     background is ignored. Sudden teleports are rejected the same way. */
+  function poseCenter(lms) {
+    const pts = [11, 12, 23, 24].map((i) => lms[i]).filter((p) => vis(p) >= 0.4);
+    if (pts.length < 2) return null;
+    return {
+      x: pts.reduce((a, p) => a + p.x, 0) / pts.length,
+      y: pts.reduce((a, p) => a + p.y, 0) / pts.length,
+    };
+  }
+  function poseSize(lms) {
+    const pts = [11, 12, 23, 24, 25, 26, 27, 28].map((i) => lms[i]).filter((p) => vis(p) >= 0.4);
+    if (pts.length < 3) return 0;
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+    return (Math.max(...xs) - Math.min(...xs)) + (Math.max(...ys) - Math.min(...ys));
+  }
+  function pickPerson(all) {
+    const cands = all
+      .map((lms) => ({ lms, c: poseCenter(lms), s: poseSize(lms) }))
+      .filter((x) => x.c);
+    if (!cands.length) { lockRef.current.miss++; return null; }
+    const lock = lockRef.current;
+    if (lock.pos) {
+      let best = null, bestD = 1e9;
+      for (const x of cands) {
+        const d = Math.hypot(x.c.x - lock.pos.x, x.c.y - lock.pos.y);
+        if (d < bestD) { bestD = d; best = x; }
+      }
+      if (bestD <= 0.25) {
+        lock.pos = { x: lock.pos.x * 0.5 + best.c.x * 0.5, y: lock.pos.y * 0.5 + best.c.y * 0.5 };
+        lock.miss = 0;
+        return best.lms;
+      }
+      // nothing near the lifter this frame — hold the lock ~3s, then release
+      if (++lock.miss > 90) lock.pos = null;
+      return null;
+    }
+    // no lock yet: take the biggest person in frame
+    cands.sort((a, b) => b.s - a.s);
+    return cands[0].lms;
   }
 
   function drawSkeleton(ctx, lms, w, h) {
@@ -550,6 +627,7 @@ function LiftCoach({ lift }) {
         if (t.goodStreak >= ARM_FRAMES) {
           armedRef.current = true; setArmed(true);
           resetTracking();
+          lockRef.current = { pos: poseCenter(lms), miss: 0 };
           say("Body in frame. Please begin.", { force: true });
         }
       } else {
