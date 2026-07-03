@@ -135,6 +135,26 @@ function sideArm(lms) {
   const ok = vis(p.sh) >= 0.5 && vis(p.el) >= 0.5 && vis(p.wr) >= 0.5;
   return ok ? p : null;
 }
+function sidePushup(lms) {
+  const L = vis(lms[LM.L_SH]) + vis(lms[LM.L_EL]) + vis(lms[LM.L_WR]);
+  const R = vis(lms[LM.R_SH]) + vis(lms[LM.R_EL]) + vis(lms[LM.R_WR]);
+  const p = L >= R
+    ? { sh: lms[LM.L_SH], el: lms[LM.L_EL], wr: lms[LM.L_WR], hip: lms[LM.L_HIP], knee: lms[LM.L_KNEE], ankle: lms[LM.L_ANK] }
+    : { sh: lms[LM.R_SH], el: lms[LM.R_EL], wr: lms[LM.R_WR], hip: lms[LM.R_HIP], knee: lms[LM.R_KNEE], ankle: lms[LM.R_ANK] };
+  const armOk = vis(p.sh) >= 0.5 && vis(p.el) >= 0.5 && vis(p.wr) >= 0.5;
+  const bodyOk = vis(p.hip) >= 0.5 && (vis(p.ankle) >= 0.5 || vis(p.knee) >= 0.5);
+  if (!armOk || !bodyOk) return null;
+  p.foot = vis(p.ankle) >= 0.5 ? p.ankle : p.knee; // body-line endpoint
+  return p;
+}
+function framingPushup(lms) {
+  if (!sidePushup(lms)) return "Adjust the camera — I need your arm (shoulder to wrist), hip, and legs from the side.";
+  const p = sidePushup(lms);
+  if (Math.abs(p.sh.y - p.hip.y) > Math.abs(p.sh.x - p.hip.x))
+    return "Get into a plank side-on to the camera — I should see you horizontally.";
+  return "";
+}
+
 function framingFullBody(lms) {
   const needed = [LM.L_SH, LM.R_SH, LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
   if (needed.filter((i) => vis(lms[i]) < 0.5).length > 2)
@@ -150,6 +170,7 @@ function framingFullBody(lms) {
 /* ================================================================== */
 const SHIN_FLAG = 50, LEAN_FLAG = 55, GM_DELTA = 12;
 const BENCH_ROM = 90, FOREARM_FLAG = 25;
+const PUSHUP_ROM = 90, BODYLINE_FLAG = 160;
 const DL_SETUP_HIP = 125, DL_LOCK_HIP = 165, DL_LOCK_LEAN = 20;
 
 const LIFTS = {
@@ -184,7 +205,7 @@ const LIFTS = {
     repOk: (r) => r.depth,
     repVoice: (r, n) => (r.depth ? String(n) : `${n}. Deeper.`),
     chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
-    chart: { kind: "margin", title: "Depth per rep — above the line = below parallel", value: (r) => r.depthMargin, ref: "parallel" },
+    chart: { kind: "tempo", title: "Per rep — ↓ down / ↑ up in seconds · ✓ = hit depth" },
     notes: (reps, avgSec) => {
       const out = [];
       const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
@@ -236,7 +257,7 @@ const LIFTS = {
     repOk: (r) => r.depth,
     repVoice: (r, n) => (r.depth ? String(n) : `${n}. More range.`),
     chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
-    chart: { kind: "margin", title: `Range per rep — above the line = elbow past ${BENCH_ROM}°`, value: (r) => BENCH_ROM - r.minA, ref: "full range" },
+    chart: { kind: "tempo", title: "Per rep — ↓ down / ↑ up in seconds · ✓ = full range" },
     notes: (reps, avgSec) => {
       const out = [];
       const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
@@ -249,6 +270,52 @@ const LIFTS = {
       const mins = reps.map((r) => r.minA);
       if (mins.length >= 3 && Math.max(...mins) - Math.min(...mins) > 15)
         out.push({ tone: "warn", text: "Touch point / range varied a lot rep to rep — same groove every rep makes the weight feel lighter." });
+      goodNote(out, avgSec);
+      return out;
+    },
+  },
+
+  pushup: {
+    label: "Push-ups",
+    blurb: "Reps, depth at the elbow, tempo, and hip sag / pike detection.",
+    setupCopy: <>Prop the phone <b style={{ color: C.text }}>low — near floor level</b>, 2–3 m to your side, so your whole plank fits the frame. I call <b style={{ color: C.text }}>"Up!"</b> when your elbow passes {PUSHUP_ROM}° and watch your body line for sagging or piking hips.</>,
+    pattern: "top",
+    TOP: 160, START: 150, ASCEND_DELTA: 12,
+    pick: sidePushup,
+    framing: framingPushup,
+    primary: (p) => angleDeg(p.sh, p.el, p.wr),
+    targetCue: "Up!",
+    hitTarget: (p, t) => t.aEMA <= PUSHUP_ROM,
+    initRep: (t) => { t.bodyMin = 200; t.sag = false; },
+    onTick: (p, t) => {
+      const line = angleDeg(p.sh, p.hip, p.foot);
+      if (line < t.bodyMin) {
+        t.bodyMin = line;
+        // which way is the hip off the shoulder→foot line? below = sag, above = pike
+        const f = (p.hip.x - p.sh.x) / ((p.foot.x - p.sh.x) || 0.001);
+        const yLine = p.sh.y + (p.foot.y - p.sh.y) * f;
+        t.sag = p.hip.y > yLine;
+      }
+    },
+    buildRep: (t, now) => ({
+      depth: t.targetHit, minA: Math.round(t.minA),
+      downMs: Math.round(t.tBottom - t.repStart), upMs: Math.round(now - t.tBottom), ms: Math.round(now - t.repStart),
+      bodyMin: Math.round(t.bodyMin), sag: t.sag,
+    }),
+    repOk: (r) => r.depth,
+    repVoice: (r, n) => (r.depth ? String(n) : `${n}. Lower.`),
+    chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
+    chart: { kind: "tempo", title: "Per rep — ↓ down / ↑ up in seconds · ✓ = hit depth" },
+    notes: (reps, avgSec) => {
+      const out = [];
+      const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
+      if (!shallow.length) out.push({ tone: "good", text: `Full depth on all ${reps.length} reps.` });
+      else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} stayed high — chest closer to the floor.` });
+      const sag = reps.map((r, i) => (r.bodyMin < BODYLINE_FLAG && r.sag ? i + 1 : null)).filter(Boolean);
+      const pike = reps.map((r, i) => (r.bodyMin < BODYLINE_FLAG && !r.sag ? i + 1 : null)).filter(Boolean);
+      if (sag.length) out.push({ tone: "warn", text: `Hips sagged on rep${sag.length > 1 ? "s" : ""} ${sag.join(", ")} — squeeze your glutes and brace like a plank.` });
+      if (pike.length) out.push({ tone: "warn", text: `Hips piked up on rep${pike.length > 1 ? "s" : ""} ${pike.join(", ")} — lower them into one straight line from shoulders to heels.` });
+      fatigueNote(out, reps, "upMs", "Push speed");
       goodNote(out, avgSec);
       return out;
     },
@@ -910,51 +977,68 @@ function SumStat({ label, value, color }) {
    "margin" — bars around a dashed baseline (squat depth, bench range)
    "bars"   — plain bars from zero (deadlift pull time)               */
 function RepChart({ reps, cfg }) {
-  const { kind, title, value, ref, unit } = cfg.chart;
-  const W = 320, H = 120, padL = 6, padB = 16;
-  const bw = Math.min(30, (W - padL * 2) / reps.length - 6);
-  const vals = reps.map(value);
+  const { kind, title, value, unit } = cfg.chart;
+  const W = 320, H = 132, padL = 6, padB = 18;
 
   return (
     <div>
       <div style={{ fontSize: 11.5, color: C.faint, marginBottom: 6 }}>{title}</div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
-        {kind === "margin" ? (() => {
-          const y0 = (H - padB) / 2 + 8;
-          const scale = (y0 - 10) / 25;
+        {kind === "tempo" ? (() => {
+          /* grouped bars per rep: descent time + ascent time, ✓/✕ target under each */
+          const downs = reps.map((r) => r.downMs / 1000);
+          const ups = reps.map((r) => r.upMs / 1000);
+          const maxV = Math.max(...downs, ...ups, 0.1);
+          const y0 = H - padB;
+          const yTop = 24; // room for the legend
+          const groupW = (W - padL * 2) / reps.length;
+          const bw = Math.max(5, Math.min(16, groupW / 2 - 3));
+          const showNums = reps.length <= 10;
           return (
             <>
-              <line x1={padL} x2={W - padL} y1={y0} y2={y0} stroke={C.border} strokeWidth="1.5" strokeDasharray="4 4" />
-              <text x={W - padL} y={y0 - 5} fontSize="9" fill={C.faint} textAnchor="end">{ref}</text>
-              {vals.map((raw, i) => {
-                const v = Math.max(-25, Math.min(25, raw));
-                const h = Math.max(2, Math.abs(v) * scale);
-                const x = padL + i * ((W - padL * 2) / reps.length) + 4;
-                const y = v >= 0 ? y0 - h : y0;
-                const col = cfg.repOk(reps[i]) ? C.good : C.warn;
+              <rect x={padL} y={4} width={8} height={8} rx="2" fill={C.protein} />
+              <text x={padL + 12} y={11.5} fontSize="9" fill={C.muted}>down (s)</text>
+              <rect x={padL + 60} y={4} width={8} height={8} rx="2" fill={C.teal} />
+              <text x={padL + 72} y={11.5} fontSize="9" fill={C.muted}>up (s)</text>
+              {reps.map((r, i) => {
+                const x0 = padL + i * groupW + (groupW - bw * 2 - 3) / 2;
+                const hd = Math.max(3, (downs[i] / maxV) * (y0 - yTop));
+                const hu = Math.max(3, (ups[i] / maxV) * (y0 - yTop));
+                const ok = cfg.repOk(r);
                 return (
                   <g key={i}>
-                    <rect x={x} y={y} width={bw} height={h} rx="3" fill={col} opacity="0.85" />
-                    <text x={x + bw / 2} y={H - 3} fontSize="9" fill={C.faint} textAnchor="middle">{i + 1}</text>
+                    <rect x={x0} y={y0 - hd} width={bw} height={hd} rx="2" fill={C.protein} opacity="0.9" />
+                    <rect x={x0 + bw + 3} y={y0 - hu} width={bw} height={hu} rx="2" fill={C.teal} opacity="0.9" />
+                    {showNums && (
+                      <>
+                        <text x={x0 + bw / 2} y={y0 - hd - 3} fontSize="7.5" fill={C.muted} textAnchor="middle">{downs[i].toFixed(1)}</text>
+                        <text x={x0 + bw + 3 + bw / 2} y={y0 - hu - 3} fontSize="7.5" fill={C.muted} textAnchor="middle">{ups[i].toFixed(1)}</text>
+                      </>
+                    )}
+                    <text x={x0 + bw + 1.5} y={H - 4} fontSize="9" fontWeight="700" fill={ok ? C.good : C.warn} textAnchor="middle">
+                      {i + 1}{ok ? "✓" : "✕"}
+                    </text>
                   </g>
                 );
               })}
             </>
           );
         })() : (() => {
+          const vals = reps.map(value);
           const maxV = Math.max(...vals, 0.1);
           const y0 = H - padB;
+          const bw = Math.min(30, (W - padL * 2) / reps.length - 6);
           return (
             <>
               {vals.map((v, i) => {
                 const h = Math.max(3, (v / maxV) * (y0 - 18));
                 const x = padL + i * ((W - padL * 2) / reps.length) + 4;
-                const col = cfg.repOk(reps[i]) ? C.good : C.warn;
+                const ok = cfg.repOk(reps[i]);
                 return (
                   <g key={i}>
-                    <rect x={x} y={y0 - h} width={bw} height={h} rx="3" fill={col} opacity="0.85" />
+                    <rect x={x} y={y0 - h} width={bw} height={h} rx="3" fill={ok ? C.good : C.warn} opacity="0.85" />
                     <text x={x + bw / 2} y={y0 - h - 4} fontSize="8.5" fill={C.muted} textAnchor="middle">{v.toFixed(1)}{unit}</text>
-                    <text x={x + bw / 2} y={H - 3} fontSize="9" fill={C.faint} textAnchor="middle">{i + 1}</text>
+                    <text x={x + bw / 2} y={H - 4} fontSize="9" fontWeight="700" fill={ok ? C.good : C.warn} textAnchor="middle">{i + 1}{ok ? "✓" : "✕"}</text>
                   </g>
                 );
               })}
