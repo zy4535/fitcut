@@ -155,6 +155,22 @@ function framingPushup(lms) {
   return "";
 }
 
+function sidePullup(lms) {
+  const L = vis(lms[LM.L_SH]) + vis(lms[LM.L_EL]) + vis(lms[LM.L_WR]);
+  const R = vis(lms[LM.R_SH]) + vis(lms[LM.R_EL]) + vis(lms[LM.R_WR]);
+  const p = L >= R
+    ? { sh: lms[LM.L_SH], el: lms[LM.L_EL], wr: lms[LM.L_WR], hip: lms[LM.L_HIP] }
+    : { sh: lms[LM.R_SH], el: lms[LM.R_EL], wr: lms[LM.R_WR], hip: lms[LM.R_HIP] };
+  p.nose = lms[0];
+  const ok = vis(p.sh) >= 0.5 && vis(p.el) >= 0.5 && vis(p.wr) >= 0.5 && vis(p.nose) >= 0.5;
+  return ok ? p : null;
+}
+function framingPullup(lms) {
+  if (!sidePullup(lms))
+    return "Frame your upper body — head, shoulders, arms, and hands on the bar.";
+  return "";
+}
+
 function framingFullBody(lms) {
   const needed = [LM.L_SH, LM.R_SH, LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
   if (needed.filter((i) => vis(lms[i]) < 0.5).length > 2)
@@ -171,6 +187,7 @@ function framingFullBody(lms) {
 const SHIN_FLAG = 50, LEAN_FLAG = 55, GM_DELTA = 12;
 const BENCH_ROM = 90, FOREARM_FLAG = 25;
 const PUSHUP_ROM = 90, BODYLINE_FLAG = 160;
+const PU_TOP = 150, PU_FULL_HANG = 165, SWING_FLAG = 0.5;
 const DL_SETUP_HIP = 125, DL_LOCK_HIP = 165, DL_LOCK_LEAN = 20;
 
 const LIFTS = {
@@ -316,6 +333,55 @@ const LIFTS = {
       if (sag.length) out.push({ tone: "warn", text: `Hips sagged on rep${sag.length > 1 ? "s" : ""} ${sag.join(", ")} — squeeze your glutes and brace like a plank.` });
       if (pike.length) out.push({ tone: "warn", text: `Hips piked up on rep${pike.length > 1 ? "s" : ""} ${pike.join(", ")} — lower them into one straight line from shoulders to heels.` });
       fatigueNote(out, reps, "upMs", "Push speed");
+      goodNote(out, avgSec);
+      return out;
+    },
+  },
+
+  pullup: {
+    label: "Pull-ups",
+    blurb: "Reps, chin over the bar, pull speed, dead-hang and kipping checks.",
+    setupCopy: <>Prop the phone a few meters away — facing you or side-on both work — with your <b style={{ color: C.text }}>head, arms, and hips</b> in frame while hanging. A rep counts when your <b style={{ color: C.text }}>chin passes the bar</b> (nose above your hands) and you return to a hang.</>,
+    pattern: "top",
+    TOP: PU_TOP, START: 140, ASCEND_DELTA: 12,
+    phaseLabels: { top: "hang", desc: "pull", asc: "lower" },
+    okLabel: "Chin over",
+    pick: sidePullup,
+    framing: framingPullup,
+    primary: (p) => angleDeg(p.sh, p.el, p.wr),
+    targetCue: "Good!",
+    hitTarget: (p) => p.nose.y <= p.wr.y,
+    initRep: (t) => { t.hipMinX = 9; t.hipMaxX = -9; t.torso = 0.001; t.maxA = 0; },
+    onTick: (p, t) => {
+      if (p.hip && vis(p.hip) >= 0.5) {
+        t.hipMinX = Math.min(t.hipMinX, p.hip.x);
+        t.hipMaxX = Math.max(t.hipMaxX, p.hip.x);
+        t.torso = Math.max(t.torso, Math.hypot(p.sh.x - p.hip.x, p.sh.y - p.hip.y));
+      }
+      t.maxA = Math.max(t.maxA, t.aEMA || 0);
+    },
+    buildRep: (t, now) => ({
+      depth: t.targetHit, minA: Math.round(t.minA),
+      downMs: Math.round(t.tBottom - t.repStart), upMs: Math.round(now - t.tBottom), ms: Math.round(now - t.repStart),
+      swing: t.hipMaxX > t.hipMinX ? (t.hipMaxX - t.hipMinX) / t.torso : 0,
+      fullHang: t.maxA >= PU_FULL_HANG,
+    }),
+    repOk: (r) => r.depth,
+    repVoice: (r, n) => (r.depth ? String(n) : `${n}. Higher.`),
+    chip: (r) => `${(r.downMs / 1000).toFixed(1)}↑ ${(r.upMs / 1000).toFixed(1)}↓`,
+    chart: { kind: "tempo", title: "Per rep — pull / lower in seconds · ✓ = chin over the bar", legendA: "pull (s)", legendB: "lower (s)" },
+    notes: (reps, avgSec) => {
+      const out = [];
+      const short = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
+      if (!short.length) out.push({ tone: "good", text: `Chin over the bar on all ${reps.length} reps.` });
+      else out.push({ tone: "warn", text: `Rep${short.length > 1 ? "s" : ""} ${short.join(", ")} didn't get the chin over — pull the elbows down to your ribs to finish.` });
+      const hang = reps.map((r, i) => (!r.fullHang ? i + 1 : null)).filter(Boolean);
+      if (hang.length)
+        out.push({ tone: "warn", text: `No full dead hang before rep${hang.length > 1 ? "s" : ""} ${hang.join(", ")} — let the elbows straighten at the bottom for full range.` });
+      const kip = reps.map((r, i) => (r.swing > SWING_FLAG ? i + 1 : null)).filter(Boolean);
+      if (kip.length)
+        out.push({ tone: "warn", text: `Noticeable swing on rep${kip.length > 1 ? "s" : ""} ${kip.join(", ")} — if you're going for strict reps, brace your core and squeeze your glutes to kill the kip.` });
+      fatigueNote(out, reps, "downMs", "Pull speed");
       goodNote(out, avgSec);
       return out;
     },
@@ -719,9 +785,10 @@ function LiftCoach({ lift }) {
     t.aEMA = t.aEMA == null ? raw : t.aEMA * 0.7 + raw * 0.3;
     const A = t.aEMA;
 
+    const PL = cfg.phaseLabels || { top: lift === "bench" ? "lockout" : "standing", desc: "down", asc: "up" };
     switch (t.phase) {
       case "STANDING":
-        setPhaseLabel(lift === "bench" ? "lockout" : "standing");
+        setPhaseLabel(PL.top);
         if (A < cfg.START) {
           t.phase = "DESCENDING";
           t.minA = A; t.tBottom = performance.now();
@@ -732,7 +799,7 @@ function LiftCoach({ lift }) {
         }
         break;
       case "DESCENDING": {
-        setPhaseLabel("down");
+        setPhaseLabel(PL.desc);
         const atMin = A < t.minA;
         if (atMin) { t.minA = A; t.tBottom = performance.now(); }
         cfg.onTick?.(pts, t, t.phase, atMin);
@@ -744,7 +811,7 @@ function LiftCoach({ lift }) {
         break;
       }
       case "ASCENDING":
-        setPhaseLabel("up");
+        setPhaseLabel(PL.asc);
         cfg.onTick?.(pts, t, t.phase, false);
         if (A < t.minA) { t.minA = A; t.tBottom = performance.now(); t.phase = "DESCENDING"; break; }
         if (A >= cfg.TOP) {
@@ -925,7 +992,7 @@ function LiftCoach({ lift }) {
               <>
                 <div style={{ display: "flex", gap: 22 }}>
                   <SumStat label="Reps" value={reps.length} />
-                  <SumStat label={cfg.pattern === "bottom" ? "Locked out" : "Full range"} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
+                  <SumStat label={cfg.okLabel || (cfg.pattern === "bottom" ? "Locked out" : "Full range")} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
                   <SumStat label={cfg.pattern === "bottom" ? "Avg pull" : "Avg tempo"} value={`${avgSec}s`} />
                 </div>
                 <RepChart reps={reps} cfg={cfg} />
@@ -977,7 +1044,7 @@ function SumStat({ label, value, color }) {
    "margin" — bars around a dashed baseline (squat depth, bench range)
    "bars"   — plain bars from zero (deadlift pull time)               */
 function RepChart({ reps, cfg }) {
-  const { kind, title, value, unit } = cfg.chart;
+  const { kind, title, value, unit, legendA = "down (s)", legendB = "up (s)" } = cfg.chart;
   const W = 320, H = 132, padL = 6, padB = 18;
 
   return (
@@ -997,9 +1064,9 @@ function RepChart({ reps, cfg }) {
           return (
             <>
               <rect x={padL} y={4} width={8} height={8} rx="2" fill={C.protein} />
-              <text x={padL + 12} y={11.5} fontSize="9" fill={C.muted}>down (s)</text>
+              <text x={padL + 12} y={11.5} fontSize="9" fill={C.muted}>{legendA}</text>
               <rect x={padL + 60} y={4} width={8} height={8} rx="2" fill={C.teal} />
-              <text x={padL + 72} y={11.5} fontSize="9" fill={C.muted}>up (s)</text>
+              <text x={padL + 72} y={11.5} fontSize="9" fill={C.muted}>{legendB}</text>
               {reps.map((r, i) => {
                 const x0 = padL + i * groupW + (groupW - bw * 2 - 3) / 2;
                 const hd = Math.max(3, (downs[i] / maxV) * (y0 - yTop));
