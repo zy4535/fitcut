@@ -3,10 +3,10 @@ import { AlertTriangle, ExternalLink, Download, Trash2 } from "lucide-react";
 import { supabase } from "../supabaseClient.js";
 import { C, FONT_DISPLAY, Card, Stat, Field, Label, Toggle, input, btnPrimary, btnGhost } from "./ui.jsx";
 import { ACTIVITY, deriveTargets, COMMON_TIMEZONES, deviceTimezone } from "../lib/calc.js";
-import { fetchAllFood, fetchAllCardio, fetchWeighIns } from "../lib/db.js";
+import { fetchAllFood, fetchAllCardio, fetchWeighIns, fetchAllLiftSets } from "../lib/db.js";
 import Legal from "./Legal.jsx";
 
-export default function Setup({ profile, save }) {
+export default function Setup({ profile, save, latestWeighIn, targets }) {
   const [f, setF] = useState(profile ?? {
     mode: "cut", sex: "male", age: "", heightIn: "", currentWeight: "", activity: "light",
     goalWeight: "", goalDate: "", startWeight: "", override: false, timezone: deviceTimezone(),
@@ -30,12 +30,17 @@ export default function Setup({ profile, save }) {
     } finally { setBusy(false); }
   };
 
+  // Anchor the preview to the latest weigh-in (same numbers as the Today page).
+  // Without this, the form's stale start weight + a shrinking day count made the
+  // estimate drift upward every day as if no weight had been lost.
   const preview = ready ? deriveTargets({ mode: f.mode, sex: f.sex, age: +f.age, heightIn: +f.heightIn,
     currentWeight: +f.currentWeight, activity: f.activity, goalWeight: +f.goalWeight, goalDate: f.goalDate,
-    override: f.override }) : null;
+    override: f.override }, latestWeighIn ?? null) : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {profile && <SavedGoalCard profile={profile} latestWeighIn={latestWeighIn} targets={targets} />}
+
       <Card>
         <Label>Goal type</Label>
         <Toggle value={f.mode} onChange={(v) => set("mode", v)} options={[["cut", "Cut (lose fat)"], ["bulk", "Bulk (gain)"]]} />
@@ -116,6 +121,44 @@ export default function Setup({ profile, save }) {
   );
 }
 
+/* The saved plan, as it stands today. Start weight + saved date are frozen at
+   save time; current weight, pounds to go, budget, and pace track the latest
+   weigh-in — identical math to the Today page. */
+function SavedGoalCard({ profile, latestWeighIn, targets }) {
+  const bulk = (profile.mode || "cut") === "bulk";
+  const current = latestWeighIn ?? profile.currentWeight;
+  const start = profile.startWeight ?? profile.currentWeight;
+  const toGo = Math.max(0, bulk ? profile.goalWeight - current : current - profile.goalWeight);
+  const savedOn = profile.goalSavedAt
+    ? new Date(profile.goalSavedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+    : null;
+  const fmt = (n) => (Math.round(n * 10) / 10).toString();
+
+  return (
+    <Card>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 10 }}>
+        <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13, color: C.muted }}>Your saved goal</div>
+        {savedOn && <div style={{ fontSize: 11, color: C.faint }}>Saved {savedOn}</div>}
+      </div>
+      <div style={{ display: "flex", gap: 10, marginBottom: 10 }}>
+        <Stat label="Start" value={fmt(start)} unit="lb" />
+        <Stat label="Current" value={fmt(current)} unit="lb" accent={C.teal} />
+        <Stat label="To go" value={fmt(toGo)} unit="lb" />
+      </div>
+      {targets && (
+        <div style={{ display: "flex", gap: 10 }}>
+          <Stat label={bulk ? "Daily target" : "Daily budget"} value={targets.budget} unit="kcal" accent={C.teal} />
+          <Stat label="Pace" value={targets.paceLbWk} unit={bulk ? "lb/wk gain" : "lb/wk loss"} />
+          <Stat label="Days left" value={targets.days} unit={`to ${new Date(profile.goalDate + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}`} />
+        </div>
+      )}
+      <div style={{ fontSize: 11, color: C.faint, marginTop: 10, lineHeight: 1.5 }}>
+        Budget and pace update from your latest weigh-in; the target date stays fixed.
+      </div>
+    </Card>
+  );
+}
+
 function AccountCard() {
   const [legal, setLegal] = useState(null);          // null | "privacy" | "terms"
   const [confirming, setConfirming] = useState(false);
@@ -128,11 +171,12 @@ function AccountCard() {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const uid = session.user.id;
-      const [{ data: profile }, weighIns, food, cardio] = await Promise.all([
+      const [{ data: profile }, weighIns, food, cardio, liftSets] = await Promise.all([
         supabase.from("profiles").select("*").eq("user_id", uid).maybeSingle(),
         fetchWeighIns(uid), fetchAllFood(uid), fetchAllCardio(uid),
+        fetchAllLiftSets(uid).catch(() => []),   // table may not exist yet on older deployments
       ]);
-      const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), email: session.user.email, profile, weighIns, food, cardio }, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), email: session.user.email, profile, weighIns, food, cardio, liftSets }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = `fitcut-export-${new Date().toISOString().slice(0, 10)}.json`;

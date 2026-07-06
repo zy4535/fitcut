@@ -87,8 +87,8 @@ export default function Tracker({ session }) {
           {tab === "food" && <Food {...{ todayFood: food, recentFoods, targets, burned, addFood: onAddFood, del: onDelFood }} />}
 
           {tab === "weight" && <Weight {...{ weighIns, profile, addWeigh: onAddWeigh }} />}
-          {tab === "setup" && <Setup {...{ profile, save: onSaveProfile }} />}
-          {tab === "exercise" && <Exercise {...{ weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio }} />}
+          {tab === "setup" && <Setup {...{ profile, save: onSaveProfile, latestWeighIn, targets }} />}
+          {tab === "exercise" && <Exercise {...{ uid, weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio }} />}
         </main>
 
         <nav style={navbar}>

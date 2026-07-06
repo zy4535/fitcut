@@ -7,7 +7,8 @@ const foodOut = (r) => ({ id: r.id, date: r.date, meal: r.meal, name: r.name, un
 
 const profileOut = (r) => r && ({ mode: r.mode, sex: r.sex, age: r.age, heightIn: r.height_in,
   currentWeight: r.current_weight, startWeight: r.start_weight, activity: r.activity,
-  goalWeight: r.goal_weight, goalDate: r.goal_date, override: r.override_safety, timezone: r.timezone });
+  goalWeight: r.goal_weight, goalDate: r.goal_date, override: r.override_safety, timezone: r.timezone,
+  goalSavedAt: r.updated_at || null });
 
 export async function fetchProfile(uid) {
   const { data, error } = await supabase.from("profiles").select("*").eq("user_id", uid).maybeSingle();
@@ -95,7 +96,35 @@ export async function fetchRecentFoods(uid, limit = 8) {
   return out;
 }
 
+/* ---- Strength: logged lift sets (weight, reps, form quality, suggestion) ---- */
+const liftSetOut = (r) => ({ id: r.id, at: r.created_at, lift: r.lift,
+  weight: r.weight == null ? null : Number(r.weight), reps: r.reps, okReps: r.ok_reps,
+  avgSec: r.avg_sec == null ? null : Number(r.avg_sec),
+  suggestion: r.suggestion, nextWeight: r.next_weight == null ? null : Number(r.next_weight) });
+
+export async function fetchLiftSets(uid, lift, limit = 12) {
+  const { data, error } = await supabase.from("lift_sets").select("*")
+    .eq("user_id", uid).eq("lift", lift)
+    .order("created_at", { ascending: false }).limit(limit);
+  if (error) throw error;
+  return (data || []).map(liftSetOut);
+}
+
+export async function addLiftSet(uid, s) {
+  const { data, error } = await supabase.from("lift_sets").insert({
+    user_id: uid, lift: s.lift, weight: s.weight ?? null, reps: s.reps, ok_reps: s.okReps,
+    avg_sec: s.avgSec ?? null, suggestion: s.suggestion ?? null, next_weight: s.nextWeight ?? null,
+  }).select().single();
+  if (error) throw error;
+  return liftSetOut(data);
+}
+
 // Full-history reads used by "Export my data".
+export async function fetchAllLiftSets(uid) {
+  const { data, error } = await supabase.from("lift_sets").select("*").eq("user_id", uid).order("created_at");
+  if (error) throw error;
+  return (data || []).map(liftSetOut);
+}
 export async function fetchAllFood(uid) {
   const { data, error } = await supabase.from("food_log").select("*").eq("user_id", uid).order("date");
   if (error) throw error;

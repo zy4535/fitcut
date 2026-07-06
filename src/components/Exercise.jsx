@@ -8,14 +8,15 @@
 // Requires:  npm install @mediapipe/tasks-vision   (dynamic import = own chunk)
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff } from "lucide-react";
+import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff, Minus, Plus, History } from "lucide-react";
 import { C, FONT_DISPLAY, Card } from "./ui.jsx";
 import Cardio from "./Cardio.jsx";
+import { fetchLiftSets, addLiftSet } from "../lib/db.js";
 
 /* ================================================================== */
 /*  Tab root                                                           */
 /* ================================================================== */
-export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }) {
+export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCardio }) {
   const [mode, setMode] = useState(null);   // null | "cardio" | "strength"
   const [lift, setLift] = useState(null);   // null | "squat" | "deadlift" | "bench"
 
@@ -29,7 +30,7 @@ export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }
   if (mode === "strength" && lift)
     return (
       <SubPage title={`Strength · ${LIFTS[lift].label}`} onBack={() => setLift(null)}>
-        <LiftCoach key={lift} lift={lift} />
+        <LiftCoach key={lift} lift={lift} uid={uid} />
       </SubPage>
     );
 
@@ -194,6 +195,7 @@ const LIFTS = {
   squat: {
     label: "Squat",
     blurb: "Reps, depth to parallel, tempo, shin and torso angle checks.",
+    progress: { weighted: true, inc: 20, top: 8, min: 5 },
     setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height. Only shoulders-to-ankles need to be in frame — the head can be cut off. If the plates hide your hips, angle the camera ~15° toward your front. I'll confirm when you're in frame, count reps, and call <b style={{ color: C.text }}>"Up!"</b> when you break parallel.</>,
     pattern: "top",
     TOP: 158, START: 148, ASCEND_DELTA: 12,
@@ -248,6 +250,7 @@ const LIFTS = {
   bench: {
     label: "Bench press",
     blurb: "Reps, range of motion at the elbow, press speed, forearm stacking.",
+    progress: { weighted: true, inc: 10, top: 10, min: 5 },
     setupCopy: <>Tripod 2–3 m away, <b style={{ color: C.text }}>level with the bench and side-on</b>, so your near arm — shoulder, elbow, wrist — stays visible. I track the elbow of the arm closest to the camera and call <b style={{ color: C.text }}>"Press!"</b> at full range. Honest beta note: bench is the hardest lift to track; expect rougher edges than squat.</>,
     pattern: "top",
     TOP: 160, START: 150, ASCEND_DELTA: 12,
@@ -295,6 +298,7 @@ const LIFTS = {
   pushup: {
     label: "Push-ups",
     blurb: "Reps, depth at the elbow, tempo, and hip sag / pike detection.",
+    progress: { weighted: false, top: 15, min: 5 },
     setupCopy: <>Prop the phone <b style={{ color: C.text }}>low — near floor level</b>, 2–3 m to your side, so your whole plank fits the frame. I call <b style={{ color: C.text }}>"Up!"</b> when your elbow passes {PUSHUP_ROM}° and watch your body line for sagging or piking hips.</>,
     pattern: "top",
     TOP: 160, START: 150, ASCEND_DELTA: 12,
@@ -341,6 +345,7 @@ const LIFTS = {
   pullup: {
     label: "Pull-ups",
     blurb: "Reps, chin over the bar, pull speed, dead-hang and kipping checks.",
+    progress: { weighted: false, top: 10, min: 3 },
     setupCopy: <>Prop the phone a few meters away — facing you or side-on both work — with your <b style={{ color: C.text }}>head, arms, and hips</b> in frame while hanging. A rep counts when your <b style={{ color: C.text }}>chin passes the bar</b> (nose above your hands) and you return to a hang.</>,
     pattern: "top",
     TOP: PU_TOP, START: 140, ASCEND_DELTA: 12,
@@ -390,6 +395,7 @@ const LIFTS = {
   deadlift: {
     label: "Deadlift",
     blurb: "Reps at lockout, pull speed, hips-shooting-up detection.",
+    progress: { weighted: true, inc: 20, top: 6, min: 3 },
     setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height, shoulders to ankles in frame. If the plates hide your hips, angle the camera ~15° toward your front. Reps count at <b style={{ color: C.text }}>lockout</b> — stand tall to finish each one. Walk to the bar after I confirm you're in frame.</>,
     pattern: "bottom",
     pick: sideBody,
@@ -425,12 +431,64 @@ function goodNote(out, avgSec) {
 }
 
 /* ================================================================== */
+/*  Progression: weight suggestions from reps + form quality           */
+/* ================================================================== */
+// Barbell totals load as 45 lb bar + pairs of 5/10/25/45 plates -> every
+// reachable weight is 45 + a multiple of 10. Snap suggestions to that grid
+// (gyms rarely have enough 2.5s to trust finer steps).
+const snapBar = (w) => Math.max(45, 45 + Math.round((w - 45) / 10) * 10);
+
+function progression(cfg, weight, reps, okReps) {
+  const pr = cfg.progress;
+  if (!pr || reps === 0) return null;
+  const clean = okReps / reps;
+
+  if (!pr.weighted) {
+    if (reps >= pr.top && clean >= 0.9)
+      return { tone: "good", nextWeight: null,
+        text: `${reps} clean reps — you've outgrown the basic version. Next session make it harder: slow 3s descents, a pause at the bottom, or added weight (vest, belt, or a plate).` };
+    if (reps <= pr.min || clean < 0.6)
+      return { tone: "warn", nextWeight: null,
+        text: `That was a grinder (${okReps}/${reps} clean). Next session use an easier variation — band assistance or negatives — and build back to ${pr.top} clean reps.` };
+    return { tone: "good", nextWeight: null,
+      text: `Solid work. Stay with this variation and build toward ${pr.top} clean reps before making it harder.` };
+  }
+
+  if (weight == null) return null;
+  if (reps >= pr.top && clean >= 0.9) {
+    const next = snapBar(weight + pr.inc);
+    return { tone: "good", nextWeight: next,
+      text: `${reps} solid reps at ${weight} lb — you've earned a jump. Load ${next} lb next time and aim for ${pr.min}–${pr.top} reps.` };
+  }
+  if (reps <= pr.min - 1) {
+    const next = snapBar(weight * 0.925);
+    return { tone: "warn", nextWeight: next,
+      text: `Only ${reps} rep${reps === 1 ? "" : "s"} at ${weight} lb — that's above your working range. Drop to ~${next} lb so you can get quality sets of ${pr.min}–${pr.top}.` };
+  }
+  if (clean < 0.6) {
+    const next = snapBar(weight * 0.925);
+    return { tone: "warn", nextWeight: next,
+      text: `Form broke down on ${reps - okReps} of ${reps} reps at ${weight} lb. Pull back to ~${next} lb, groove clean reps, then climb again.` };
+  }
+  if (clean < 0.9)
+    return { tone: "warn", nextWeight: weight,
+      text: `Good set at ${weight} lb, but ${reps - okReps} rep${reps - okReps === 1 ? "" : "s"} missed the standard. Stay at this weight and make every rep count before adding load.` };
+  return { tone: "good", nextWeight: weight,
+    text: `Clean ${reps} at ${weight} lb. Stay here and push toward ${pr.top} reps — once you hit that, add ${pr.inc} lb.` };
+}
+
+const lwKey = (lift) => `fitcut-liftweight-${lift}`;
+const loadLastWeight = (lift) => { try { const v = +localStorage.getItem(lwKey(lift)); return v > 0 ? v : null; } catch { return null; } };
+const storeLastWeight = (lift, w) => { try { if (w > 0) localStorage.setItem(lwKey(lift), String(w)); } catch {} };
+
+/* ================================================================== */
 /*  Shared coach engine                                                */
 /* ================================================================== */
 const ARM_FRAMES = 40;
 
-function LiftCoach({ lift }) {
+function LiftCoach({ lift, uid }) {
   const cfg = LIFTS[lift];
+  const weighted = !!cfg.progress?.weighted;
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -478,6 +536,28 @@ function LiftCoach({ lift }) {
 
   const [recOn, setRecOn] = useState(true);
   const [videoBlob, setVideoBlob] = useState(null);
+
+  // set weight + progression + history
+  const [setWeight, setSetWeight] = useState(() => loadLastWeight(lift));
+  const setWeightRef = useRef(null);
+  useEffect(() => { setWeightRef.current = setWeight; }, [setWeight]);
+  const [suggestion, setSuggestion] = useState(null);   // { tone, text, nextWeight }
+  const [history, setHistory] = useState(null);         // null = loading, [] = none
+  const [saveState, setSaveState] = useState(null);     // null | "saved" | "failed"
+
+  const refreshHistory = useCallback(() => {
+    if (!uid) { setHistory([]); return; }
+    fetchLiftSets(uid, lift).then(setHistory).catch(() => setHistory([]));
+  }, [uid, lift]);
+  useEffect(() => { refreshHistory(); }, [refreshHistory]);
+
+  // Prefill from history: last suggested weight wins, else last weight lifted.
+  useEffect(() => {
+    if (!weighted || setWeightRef.current != null || !history || !history.length) return;
+    const last = history[0];
+    const w = last.nextWeight ?? last.weight;
+    if (w > 0) setSetWeight(w);
+  }, [history, weighted]);
 
   useEffect(() => { soundRef.current = sound; }, [sound]);
 
@@ -639,8 +719,27 @@ function LiftCoach({ lift }) {
     stopRecorder(true);
     stopCamera();
     setStage("summary");
-    const n = repsRef.current.length;
+    const done = repsRef.current;
+    const n = done.length;
     say(n ? `Set done. ${n} rep${n === 1 ? "" : "s"}.` : "Set done.", { force: true });
+
+    // progression suggestion + history save
+    setSaveState(null);
+    if (!n) { setSuggestion(null); return; }
+    const ok = done.filter((r) => cfg.repOk(r)).length;
+    const w = weighted ? setWeightRef.current : null;
+    const sug = progression(cfg, w, n, ok);
+    setSuggestion(sug);
+    if (weighted && sug?.nextWeight) storeLastWeight(lift, sug.nextWeight);
+    else if (weighted && w) storeLastWeight(lift, w);
+    if (uid) {
+      const mk = cfg.pattern === "bottom" ? "pullMs" : "ms";
+      const avg = n ? Math.round(done.reduce((a, r) => a + r[mk], 0) / n / 100) / 10 : null;
+      addLiftSet(uid, { lift, weight: w, reps: n, okReps: ok, avgSec: avg,
+        suggestion: sug?.text ?? null, nextWeight: sug?.nextWeight ?? null })
+        .then(() => { setSaveState("saved"); refreshHistory(); })
+        .catch(() => setSaveState("failed"));
+    }
   }
 
   useEffect(() => () => stopCamera(), []);
@@ -899,9 +998,11 @@ function LiftCoach({ lift }) {
       </Card>
 
       {stage === "idle" && (
+        <>
         <Card>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6 }}>{cfg.setupCopy}</div>
+            {weighted && <WeightPicker cfg={cfg} value={setWeight} onChange={setSetWeight} />}
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: C.text, cursor: "pointer" }}>
               <input type="checkbox" checked={recOn} onChange={(e) => setRecOn(e.target.checked)} style={{ accentColor: C.teal }} />
               Record the set so I can save the video to my phone
@@ -912,6 +1013,8 @@ function LiftCoach({ lift }) {
             {err && <div style={{ fontSize: 12, color: C.over }}>{err}</div>}
           </div>
         </Card>
+        <LiftHistory history={history} weighted={weighted} />
+        </>
       )}
 
       {stage === "loading" && (
@@ -968,6 +1071,9 @@ function LiftCoach({ lift }) {
           </Card>
           )}
 
+          {stage === "setup" && weighted && (
+            <Card pad={10}><WeightPicker cfg={cfg} value={setWeight} onChange={setSetWeight} compact /></Card>
+          )}
           {stage === "setup" && (
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={beginSet} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
@@ -991,6 +1097,7 @@ function LiftCoach({ lift }) {
             ) : (
               <>
                 <div style={{ display: "flex", gap: 22 }}>
+                  {weighted && setWeight != null && <SumStat label="Weight" value={`${setWeight} lb`} />}
                   <SumStat label="Reps" value={reps.length} />
                   <SumStat label={cfg.okLabel || (cfg.pattern === "bottom" ? "Locked out" : "Full range")} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
                   <SumStat label={cfg.pattern === "bottom" ? "Avg pull" : "Avg tempo"} value={`${avgSec}s`} />
@@ -1008,6 +1115,16 @@ function LiftCoach({ lift }) {
                     <div key={i} style={{ fontSize: 12.5, lineHeight: 1.55, color: n.tone === "good" ? C.good : C.warn, background: C.panel2, borderRadius: 10, padding: "9px 12px" }}>{n.text}</div>
                   ))}
                 </div>
+                {suggestion && (
+                  <div style={{ fontSize: 13, lineHeight: 1.6, color: C.text, background: suggestion.tone === "good" ? "rgba(88,201,122,0.1)" : "rgba(232,179,57,0.1)",
+                    border: `1px solid ${suggestion.tone === "good" ? "rgba(88,201,122,0.35)" : "rgba(232,179,57,0.35)"}`, borderRadius: 10, padding: "10px 12px" }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.6, textTransform: "uppercase", color: suggestion.tone === "good" ? C.good : C.warn, marginBottom: 4 }}>Next set</div>
+                    {suggestion.text}
+                  </div>
+                )}
+                {saveState === "failed" && (
+                  <div style={{ fontSize: 11.5, color: C.faint }}>Couldn't save this set to your history — bad connection at the gym, most likely. The set summary above is still accurate.</div>
+                )}
               </>
             )}
             {videoBlob && (
@@ -1028,6 +1145,65 @@ function LiftCoach({ lift }) {
         </Card>
       )}
     </div>
+  );
+}
+
+function WeightPicker({ cfg, value, onChange, compact }) {
+  const inc = cfg.progress?.inc || 10;
+  const step = (d) => onChange(Math.max(45, (value || 45) + d));
+  const btn = { width: 44, height: 40, borderRadius: 10, border: `1px solid ${C.border}`, background: C.panel2,
+    color: C.text, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 };
+  return (
+    <div>
+      {!compact && <div style={{ fontSize: 11, color: C.faint, marginBottom: 6 }}>
+        Weight on the bar (lb) · aim for {cfg.progress.min}–{cfg.progress.top} reps
+      </div>}
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <button onClick={() => step(-inc)} style={btn} aria-label={`minus ${inc}`}><Minus size={16} /></button>
+        <input type="number" inputMode="numeric" min={45} step={5} placeholder="e.g. 135"
+          value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? null : +e.target.value)}
+          style={{ flex: 1, textAlign: "center", background: C.panel2, color: C.text, border: `1px solid ${C.border}`,
+            borderRadius: 10, padding: "10px 8px", fontSize: 17, fontWeight: 700, fontFamily: FONT_DISPLAY }} />
+        <button onClick={() => step(inc)} style={btn} aria-label={`plus ${inc}`}><Plus size={16} /></button>
+        {compact && <span style={{ fontSize: 11, color: C.faint, flexShrink: 0 }}>lb</span>}
+      </div>
+    </div>
+  );
+}
+
+function LiftHistory({ history, weighted }) {
+  if (history === null) return null;                 // still loading — don't flash
+  return (
+    <Card>
+      <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: history.length ? 10 : 0 }}>
+        <History size={14} color={C.faint} />
+        <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13, color: C.muted }}>Recent sets</span>
+      </div>
+      {!history.length ? (
+        <div style={{ fontSize: 12, color: C.faint, marginTop: 8 }}>No sets logged yet — finish a set and it'll show up here with a weight suggestion.</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {history.map((h) => (
+            <div key={h.id} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, borderBottom: `1px solid ${C.border}`, paddingBottom: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>
+                  {weighted && h.weight != null ? `${h.weight} lb × ` : ""}{h.reps} rep{h.reps === 1 ? "" : "s"}
+                  <span style={{ fontWeight: 400, fontSize: 11.5, color: h.okReps === h.reps ? C.good : C.warn, marginLeft: 7 }}>{h.okReps}/{h.reps} clean</span>
+                </div>
+                {weighted && h.nextWeight != null && (
+                  <div style={{ fontSize: 11.5, color: h.nextWeight > (h.weight ?? 0) ? C.good : C.muted, marginTop: 2 }}>
+                    → suggested {h.nextWeight} lb next
+                  </div>
+                )}
+              </div>
+              <div style={{ fontSize: 11, color: C.faint, flexShrink: 0 }}>
+                {new Date(h.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }
 
