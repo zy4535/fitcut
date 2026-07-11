@@ -8,15 +8,14 @@
 // Requires:  npm install @mediapipe/tasks-vision   (dynamic import = own chunk)
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff, Minus, Plus, History } from "lucide-react";
+import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff, Trash2 } from "lucide-react";
 import { C, FONT_DISPLAY, Card } from "./ui.jsx";
 import Cardio from "./Cardio.jsx";
-import { fetchLiftSets, addLiftSet } from "../lib/db.js";
 
 /* ================================================================== */
 /*  Tab root                                                           */
 /* ================================================================== */
-export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCardio }) {
+export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }) {
   const [mode, setMode] = useState(null);   // null | "cardio" | "strength"
   const [lift, setLift] = useState(null);   // null | "squat" | "deadlift" | "bench"
 
@@ -30,7 +29,7 @@ export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCar
   if (mode === "strength" && lift)
     return (
       <SubPage title={`Strength · ${LIFTS[lift].label}`} onBack={() => setLift(null)}>
-        <LiftCoach key={lift} lift={lift} uid={uid} />
+        <LiftCoach key={lift} lift={lift} />
       </SubPage>
     );
 
@@ -124,8 +123,16 @@ function sideBody(lms) {
   const p = L >= R
     ? { sh: lms[LM.L_SH], hip: lms[LM.L_HIP], knee: lms[LM.L_KNEE], ankle: lms[LM.L_ANK] }
     : { sh: lms[LM.R_SH], hip: lms[LM.R_HIP], knee: lms[LM.R_KNEE], ankle: lms[LM.R_ANK] };
-  const ok = vis(p.hip) >= 0.5 && vis(p.knee) >= 0.5 && vis(p.ankle) >= 0.5 && vis(p.sh) >= 0.5;
-  return ok ? p : null;
+  // legs are non-negotiable — reps/depth come entirely from hip/knee/ankle
+  if (vis(p.hip) < 0.5 || vis(p.knee) < 0.5 || vis(p.ankle) < 0.5) return null;
+  // the shoulder is optional and must pass an anatomical sanity test before
+  // it's trusted: a plate on the back makes the model hallucinate a shoulder
+  // ON the plate, which is misplaced — above-the-hip + plausible torso
+  // length (vs thigh length) filters those out
+  const thigh = Math.hypot(p.hip.x - p.knee.x, p.hip.y - p.knee.y) || 0.001;
+  const torso = Math.hypot(p.sh.x - p.hip.x, p.sh.y - p.hip.y);
+  p.shOk = vis(p.sh) >= 0.6 && p.sh.y < p.hip.y && torso > 0.6 * thigh && torso < 3 * thigh;
+  return p;
 }
 function sideArm(lms) {
   const L = vis(lms[LM.L_SH]) + vis(lms[LM.L_EL]) + vis(lms[LM.L_WR]);
@@ -173,29 +180,44 @@ function framingPullup(lms) {
 }
 
 function framingFullBody(lms) {
-  const needed = [LM.L_SH, LM.R_SH, LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
-  if (needed.filter((i) => vis(lms[i]) < 0.5).length > 2)
-    return "Step back or zoom out — I need to see you head to ankles.";
-  const dx = Math.abs(lms[LM.L_SH].x - lms[LM.R_SH].x);
-  const torso = Math.abs(lms[LM.L_SH].y - lms[LM.L_HIP].y) || 0.25;
-  if (dx > torso * 0.55) return "Turn 90° — I track this lift from the side.";
+  // legs-anchored: with a plate on the back the model may fake the shoulders,
+  // so framing is judged from hips/knees/ankles, which stay visible
+  const legs = [LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
+  if (legs.filter((i) => vis(lms[i]) < 0.5).length > 1)
+    return "Step back or zoom out — I need your hips, knees, and ankles in view.";
+  const dxHips = Math.abs(lms[LM.L_HIP].x - lms[LM.R_HIP].x);
+  const thigh = Math.hypot(lms[LM.L_HIP].x - lms[LM.L_KNEE].x, lms[LM.L_HIP].y - lms[LM.L_KNEE].y) || 0.2;
+  if (dxHips > thigh * 0.45) return "Turn 90° — I track this lift from the side.";
   return "";
 }
 
 /* ================================================================== */
 /*  Per-lift configuration                                             */
 /* ================================================================== */
+/* ---- local set history (on this device only; no Supabase) ---- */
+const SETS_KEY = "fitcut_lift_sets_v1";
+function loadSets() {
+  try { return JSON.parse(localStorage.getItem(SETS_KEY)) || []; } catch { return []; }
+}
+function persistSets(all) {
+  try { localStorage.setItem(SETS_KEY, JSON.stringify(all.slice(0, 100))); } catch {}
+}
+
 const SHIN_FLAG = 50, LEAN_FLAG = 55, GM_DELTA = 12;
+// Depth passes when the hip landmark is within this % of thigh length above
+// the knee. BlazePose's hip point sits at the joint center and drifts back/up
+// in deep flexion, so 0 (= strictly below) was harsher than true parallel.
+const SQUAT_DEPTH_MARGIN = -12;
 const BENCH_ROM = 90, FOREARM_FLAG = 25;
 const PUSHUP_ROM = 90, BODYLINE_FLAG = 160;
-const PU_TOP = 150, PU_FULL_HANG = 165, SWING_FLAG = 0.5;
+const PU_TOP = 140, PU_FULL_HANG = 160, SWING_FLAG = 0.5;
 const DL_SETUP_HIP = 125, DL_LOCK_HIP = 165, DL_LOCK_LEAN = 20;
 
 const LIFTS = {
   squat: {
     label: "Squat",
+    usesArms: false,
     blurb: "Reps, depth to parallel, tempo, shin and torso angle checks.",
-    progress: { weighted: true, inc: 20, top: 8, min: 5 },
     setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height. Only shoulders-to-ankles need to be in frame — the head can be cut off. If the plates hide your hips, angle the camera ~15° toward your front. I'll confirm when you're in frame, count reps, and call <b style={{ color: C.text }}>"Up!"</b> when you break parallel.</>,
     pattern: "top",
     TOP: 158, START: 148, ASCEND_DELTA: 12,
@@ -203,17 +225,24 @@ const LIFTS = {
     framing: framingFullBody,
     primary: (p) => angleDeg(p.hip, p.knee, p.ankle),
     targetCue: "Up!",
-    hitTarget: (p) => p.hip.y >= p.knee.y - 0.01,
+    hitTarget: (p) => {
+      const thigh = Math.hypot(p.hip.x - p.knee.x, p.hip.y - p.knee.y) || 0.001;
+      return (p.hip.y - p.knee.y) / thigh >= SQUAT_DEPTH_MARGIN / 100;
+    },
     initRep: (t) => { t.depthMargin = -100; t.maxShin = 0; t.maxLean = 0; t.leanBottom = 0; t.ascLeanMax = 0; },
     onTick: (p, t, phase, atMin) => {
-      const lean = segFromVertical(p.sh, p.hip);
       const shin = segFromVertical(p.knee, p.ankle);
       const thigh = Math.hypot(p.hip.x - p.knee.x, p.hip.y - p.knee.y) || 0.001;
       t.depthMargin = Math.max(t.depthMargin, ((p.hip.y - p.knee.y) / thigh) * 100);
       t.maxShin = Math.max(t.maxShin, shin);
-      t.maxLean = Math.max(t.maxLean, lean);
-      if (atMin) t.leanBottom = lean;
-      if (phase === "ASCENDING") t.ascLeanMax = Math.max(t.ascLeanMax, lean);
+      if (p.shOk) {
+        // torso metrics only when the shoulder passed the sanity test —
+        // otherwise (plate occlusion) they're skipped rather than corrupted
+        const lean = segFromVertical(p.sh, p.hip);
+        t.maxLean = Math.max(t.maxLean, lean);
+        if (atMin) t.leanBottom = lean;
+        if (phase === "ASCENDING") t.ascLeanMax = Math.max(t.ascLeanMax, lean);
+      }
     },
     buildRep: (t, now) => ({
       depth: t.targetHit, depthMargin: Math.round(t.depthMargin), minA: Math.round(t.minA),
@@ -250,7 +279,6 @@ const LIFTS = {
   bench: {
     label: "Bench press",
     blurb: "Reps, range of motion at the elbow, press speed, forearm stacking.",
-    progress: { weighted: true, inc: 10, top: 10, min: 5 },
     setupCopy: <>Tripod 2–3 m away, <b style={{ color: C.text }}>level with the bench and side-on</b>, so your near arm — shoulder, elbow, wrist — stays visible. I track the elbow of the arm closest to the camera and call <b style={{ color: C.text }}>"Press!"</b> at full range. Honest beta note: bench is the hardest lift to track; expect rougher edges than squat.</>,
     pattern: "top",
     TOP: 160, START: 150, ASCEND_DELTA: 12,
@@ -298,7 +326,6 @@ const LIFTS = {
   pushup: {
     label: "Push-ups",
     blurb: "Reps, depth at the elbow, tempo, and hip sag / pike detection.",
-    progress: { weighted: false, top: 15, min: 5 },
     setupCopy: <>Prop the phone <b style={{ color: C.text }}>low — near floor level</b>, 2–3 m to your side, so your whole plank fits the frame. I call <b style={{ color: C.text }}>"Up!"</b> when your elbow passes {PUSHUP_ROM}° and watch your body line for sagging or piking hips.</>,
     pattern: "top",
     TOP: 160, START: 150, ASCEND_DELTA: 12,
@@ -345,7 +372,6 @@ const LIFTS = {
   pullup: {
     label: "Pull-ups",
     blurb: "Reps, chin over the bar, pull speed, dead-hang and kipping checks.",
-    progress: { weighted: false, top: 10, min: 3 },
     setupCopy: <>Prop the phone a few meters away — facing you or side-on both work — with your <b style={{ color: C.text }}>head, arms, and hips</b> in frame while hanging. A rep counts when your <b style={{ color: C.text }}>chin passes the bar</b> (nose above your hands) and you return to a hang.</>,
     pattern: "top",
     TOP: PU_TOP, START: 140, ASCEND_DELTA: 12,
@@ -394,12 +420,18 @@ const LIFTS = {
 
   deadlift: {
     label: "Deadlift",
+    usesArms: false,
     blurb: "Reps at lockout, pull speed, hips-shooting-up detection.",
-    progress: { weighted: true, inc: 20, top: 6, min: 3 },
     setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height, shoulders to ankles in frame. If the plates hide your hips, angle the camera ~15° toward your front. Reps count at <b style={{ color: C.text }}>lockout</b> — stand tall to finish each one. Walk to the bar after I confirm you're in frame.</>,
     pattern: "bottom",
-    pick: sideBody,
-    framing: framingFullBody,
+    pick: (lms) => { const p = sideBody(lms); return p && p.shOk ? p : null; },
+    framing: (lms) => {
+      const f = framingFullBody(lms);
+      if (f) return f;
+      const p = sideBody(lms);
+      if (p && !p.shOk) return "Your shoulders are hidden — angle the camera so I can see your upper body.";
+      return "";
+    },
     chip: (r) => `${(r.pullMs / 1000).toFixed(1)}s pull${r.locked ? "" : " · soft"}`,
     repOk: (r) => r.locked,
     chart: { kind: "bars", title: "Pull time per rep — rising bars = slowing down", value: (r) => r.pullMs / 1000, unit: "s" },
@@ -431,64 +463,12 @@ function goodNote(out, avgSec) {
 }
 
 /* ================================================================== */
-/*  Progression: weight suggestions from reps + form quality           */
-/* ================================================================== */
-// Barbell totals load as 45 lb bar + pairs of 5/10/25/45 plates -> every
-// reachable weight is 45 + a multiple of 10. Snap suggestions to that grid
-// (gyms rarely have enough 2.5s to trust finer steps).
-const snapBar = (w) => Math.max(45, 45 + Math.round((w - 45) / 10) * 10);
-
-function progression(cfg, weight, reps, okReps) {
-  const pr = cfg.progress;
-  if (!pr || reps === 0) return null;
-  const clean = okReps / reps;
-
-  if (!pr.weighted) {
-    if (reps >= pr.top && clean >= 0.9)
-      return { tone: "good", nextWeight: null,
-        text: `${reps} clean reps — you've outgrown the basic version. Next session make it harder: slow 3s descents, a pause at the bottom, or added weight (vest, belt, or a plate).` };
-    if (reps <= pr.min || clean < 0.6)
-      return { tone: "warn", nextWeight: null,
-        text: `That was a grinder (${okReps}/${reps} clean). Next session use an easier variation — band assistance or negatives — and build back to ${pr.top} clean reps.` };
-    return { tone: "good", nextWeight: null,
-      text: `Solid work. Stay with this variation and build toward ${pr.top} clean reps before making it harder.` };
-  }
-
-  if (weight == null) return null;
-  if (reps >= pr.top && clean >= 0.9) {
-    const next = snapBar(weight + pr.inc);
-    return { tone: "good", nextWeight: next,
-      text: `${reps} solid reps at ${weight} lb — you've earned a jump. Load ${next} lb next time and aim for ${pr.min}–${pr.top} reps.` };
-  }
-  if (reps <= pr.min - 1) {
-    const next = snapBar(weight * 0.925);
-    return { tone: "warn", nextWeight: next,
-      text: `Only ${reps} rep${reps === 1 ? "" : "s"} at ${weight} lb — that's above your working range. Drop to ~${next} lb so you can get quality sets of ${pr.min}–${pr.top}.` };
-  }
-  if (clean < 0.6) {
-    const next = snapBar(weight * 0.925);
-    return { tone: "warn", nextWeight: next,
-      text: `Form broke down on ${reps - okReps} of ${reps} reps at ${weight} lb. Pull back to ~${next} lb, groove clean reps, then climb again.` };
-  }
-  if (clean < 0.9)
-    return { tone: "warn", nextWeight: weight,
-      text: `Good set at ${weight} lb, but ${reps - okReps} rep${reps - okReps === 1 ? "" : "s"} missed the standard. Stay at this weight and make every rep count before adding load.` };
-  return { tone: "good", nextWeight: weight,
-    text: `Clean ${reps} at ${weight} lb. Stay here and push toward ${pr.top} reps — once you hit that, add ${pr.inc} lb.` };
-}
-
-const lwKey = (lift) => `fitcut-liftweight-${lift}`;
-const loadLastWeight = (lift) => { try { const v = +localStorage.getItem(lwKey(lift)); return v > 0 ? v : null; } catch { return null; } };
-const storeLastWeight = (lift, w) => { try { if (w > 0) localStorage.setItem(lwKey(lift), String(w)); } catch {} };
-
-/* ================================================================== */
 /*  Shared coach engine                                                */
 /* ================================================================== */
 const ARM_FRAMES = 40;
 
-function LiftCoach({ lift, uid }) {
+function LiftCoach({ lift }) {
   const cfg = LIFTS[lift];
-  const weighted = !!cfg.progress?.weighted;
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -536,28 +516,13 @@ function LiftCoach({ lift, uid }) {
 
   const [recOn, setRecOn] = useState(true);
   const [videoBlob, setVideoBlob] = useState(null);
-
-  // set weight + progression + history
-  const [setWeight, setSetWeight] = useState(() => loadLastWeight(lift));
-  const setWeightRef = useRef(null);
-  useEffect(() => { setWeightRef.current = setWeight; }, [setWeight]);
-  const [suggestion, setSuggestion] = useState(null);   // { tone, text, nextWeight }
-  const [history, setHistory] = useState(null);         // null = loading, [] = none
-  const [saveState, setSaveState] = useState(null);     // null | "saved" | "failed"
-
-  const refreshHistory = useCallback(() => {
-    if (!uid) { setHistory([]); return; }
-    fetchLiftSets(uid, lift).then(setHistory).catch(() => setHistory([]));
-  }, [uid, lift]);
-  useEffect(() => { refreshHistory(); }, [refreshHistory]);
-
-  // Prefill from history: last suggested weight wins, else last weight lifted.
-  useEffect(() => {
-    if (!weighted || setWeightRef.current != null || !history || !history.length) return;
-    const last = history[0];
-    const w = last.nextWeight ?? last.weight;
-    if (w > 0) setSetWeight(w);
-  }, [history, weighted]);
+  const [history, setHistory] = useState(() => loadSets());
+  const myHistory = history.filter((h) => h.lift === lift);
+  function deleteSet(id) {
+    const next = history.filter((h) => h.id !== id);
+    setHistory(next);
+    persistSets(next);
+  }
 
   useEffect(() => { soundRef.current = sound; }, [sound]);
 
@@ -719,27 +684,18 @@ function LiftCoach({ lift, uid }) {
     stopRecorder(true);
     stopCamera();
     setStage("summary");
-    const done = repsRef.current;
-    const n = done.length;
-    say(n ? `Set done. ${n} rep${n === 1 ? "" : "s"}.` : "Set done.", { force: true });
-
-    // progression suggestion + history save
-    setSaveState(null);
-    if (!n) { setSuggestion(null); return; }
-    const ok = done.filter((r) => cfg.repOk(r)).length;
-    const w = weighted ? setWeightRef.current : null;
-    const sug = progression(cfg, w, n, ok);
-    setSuggestion(sug);
-    if (weighted && sug?.nextWeight) storeLastWeight(lift, sug.nextWeight);
-    else if (weighted && w) storeLastWeight(lift, w);
-    if (uid) {
-      const mk = cfg.pattern === "bottom" ? "pullMs" : "ms";
-      const avg = n ? Math.round(done.reduce((a, r) => a + r[mk], 0) / n / 100) / 10 : null;
-      addLiftSet(uid, { lift, weight: w, reps: n, okReps: ok, avgSec: avg,
-        suggestion: sug?.text ?? null, nextWeight: sug?.nextWeight ?? null })
-        .then(() => { setSaveState("saved"); refreshHistory(); })
-        .catch(() => setSaveState("failed"));
+    const n = repsRef.current.length;
+    if (n > 0) {
+      const entry = {
+        id: Date.now(), lift, ts: new Date().toISOString(),
+        reps: repsRef.current,
+        ok: repsRef.current.filter((r) => cfg.repOk(r)).length,
+      };
+      const next = [entry, ...loadSets()];
+      setHistory(next);
+      persistSets(next);
     }
+    say(n ? `Set done. ${n} rep${n === 1 ? "" : "s"}.` : "Set done.", { force: true });
   }
 
   useEffect(() => () => stopCamera(), []);
@@ -790,7 +746,7 @@ function LiftCoach({ lift, uid }) {
      every frame, keep only the pose nearest the lock — anyone else in the
      background is ignored. Sudden teleports are rejected the same way. */
   function poseCenter(lms) {
-    const pts = [11, 12, 23, 24].map((i) => lms[i]).filter((p) => vis(p) >= 0.4);
+    const pts = [23, 24, 25, 26].map((i) => lms[i]).filter((p) => vis(p) >= 0.4);
     if (pts.length < 2) return null;
     return {
       x: pts.reduce((a, p) => a + p.x, 0) / pts.length,
@@ -829,16 +785,22 @@ function LiftCoach({ lift, uid }) {
     return cands[0].lms;
   }
 
+  const ARM_IDX = new Set([13, 14, 15, 16]);
   function drawSkeleton(ctx, lms, w, h) {
+    // only draw what this lift actually uses — hallucinated arms on a plate
+    // shouldn't be shown for leg-driven lifts
+    const useArms = cfg.usesArms !== false;
     ctx.lineWidth = 4;
     ctx.strokeStyle = armedRef.current || !liveRef.current ? "rgba(61,214,196,0.9)" : "rgba(232,179,57,0.9)";
     for (const [a, b] of BONES) {
+      if (!useArms && (ARM_IDX.has(a) || ARM_IDX.has(b))) continue;
       const p = lms[a], q = lms[b];
       if (vis(p) < 0.4 || vis(q) < 0.4) continue;
       ctx.beginPath(); ctx.moveTo(p.x * w, p.y * h); ctx.lineTo(q.x * w, q.y * h); ctx.stroke();
     }
     ctx.fillStyle = "#fff";
     for (const i of [11,12,13,14,15,16,23,24,25,26,27,28]) {
+      if (!useArms && ARM_IDX.has(i)) continue;
       const p = lms[i];
       if (vis(p) < 0.4) continue;
       ctx.beginPath(); ctx.arc(p.x * w, p.y * h, 5, 0, Math.PI * 2); ctx.fill();
@@ -998,11 +960,9 @@ function LiftCoach({ lift, uid }) {
       </Card>
 
       {stage === "idle" && (
-        <>
         <Card>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6 }}>{cfg.setupCopy}</div>
-            {weighted && <WeightPicker cfg={cfg} value={setWeight} onChange={setSetWeight} />}
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: C.text, cursor: "pointer" }}>
               <input type="checkbox" checked={recOn} onChange={(e) => setRecOn(e.target.checked)} style={{ accentColor: C.teal }} />
               Record the set so I can save the video to my phone
@@ -1013,8 +973,35 @@ function LiftCoach({ lift, uid }) {
             {err && <div style={{ fontSize: 12, color: C.over }}>{err}</div>}
           </div>
         </Card>
-        <LiftHistory history={history} weighted={weighted} />
-        </>
+      )}
+
+      {stage === "idle" && myHistory.length > 0 && (
+        <Card>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>Recent sets</div>
+            {myHistory.slice(0, 8).map((h) => {
+              const d = new Date(h.ts);
+              const when = d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
+                " · " + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+              return (
+                <div key={h.id} style={{ display: "flex", alignItems: "center", gap: 10, background: C.panel2, borderRadius: 10, padding: "8px 12px" }}>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13, color: C.text, fontWeight: 600 }}>
+                      {h.reps.length} rep{h.reps.length === 1 ? "" : "s"}
+                      <span style={{ color: h.ok === h.reps.length ? C.good : C.warn, marginLeft: 8, fontSize: 12 }}>{h.ok}/{h.reps.length} ✓</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: C.faint, marginTop: 2 }}>{when}</div>
+                  </div>
+                  <button onClick={() => deleteSet(h.id)} aria-label="Delete set"
+                    style={{ background: "transparent", border: "none", color: C.faint, cursor: "pointer", padding: 6, display: "flex" }}>
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              );
+            })}
+            <div style={{ fontSize: 10.5, color: C.faint }}>Saved on this device only.</div>
+          </div>
+        </Card>
       )}
 
       {stage === "loading" && (
@@ -1071,9 +1058,6 @@ function LiftCoach({ lift, uid }) {
           </Card>
           )}
 
-          {stage === "setup" && weighted && (
-            <Card pad={10}><WeightPicker cfg={cfg} value={setWeight} onChange={setSetWeight} compact /></Card>
-          )}
           {stage === "setup" && (
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={beginSet} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
@@ -1097,7 +1081,6 @@ function LiftCoach({ lift, uid }) {
             ) : (
               <>
                 <div style={{ display: "flex", gap: 22 }}>
-                  {weighted && setWeight != null && <SumStat label="Weight" value={`${setWeight} lb`} />}
                   <SumStat label="Reps" value={reps.length} />
                   <SumStat label={cfg.okLabel || (cfg.pattern === "bottom" ? "Locked out" : "Full range")} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
                   <SumStat label={cfg.pattern === "bottom" ? "Avg pull" : "Avg tempo"} value={`${avgSec}s`} />
@@ -1115,16 +1098,6 @@ function LiftCoach({ lift, uid }) {
                     <div key={i} style={{ fontSize: 12.5, lineHeight: 1.55, color: n.tone === "good" ? C.good : C.warn, background: C.panel2, borderRadius: 10, padding: "9px 12px" }}>{n.text}</div>
                   ))}
                 </div>
-                {suggestion && (
-                  <div style={{ fontSize: 13, lineHeight: 1.6, color: C.text, background: suggestion.tone === "good" ? "rgba(88,201,122,0.1)" : "rgba(232,179,57,0.1)",
-                    border: `1px solid ${suggestion.tone === "good" ? "rgba(88,201,122,0.35)" : "rgba(232,179,57,0.35)"}`, borderRadius: 10, padding: "10px 12px" }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.6, textTransform: "uppercase", color: suggestion.tone === "good" ? C.good : C.warn, marginBottom: 4 }}>Next set</div>
-                    {suggestion.text}
-                  </div>
-                )}
-                {saveState === "failed" && (
-                  <div style={{ fontSize: 11.5, color: C.faint }}>Couldn't save this set to your history — bad connection at the gym, most likely. The set summary above is still accurate.</div>
-                )}
               </>
             )}
             {videoBlob && (
@@ -1145,65 +1118,6 @@ function LiftCoach({ lift, uid }) {
         </Card>
       )}
     </div>
-  );
-}
-
-function WeightPicker({ cfg, value, onChange, compact }) {
-  const inc = cfg.progress?.inc || 10;
-  const step = (d) => onChange(Math.max(45, (value || 45) + d));
-  const btn = { width: 44, height: 40, borderRadius: 10, border: `1px solid ${C.border}`, background: C.panel2,
-    color: C.text, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 };
-  return (
-    <div>
-      {!compact && <div style={{ fontSize: 11, color: C.faint, marginBottom: 6 }}>
-        Weight on the bar (lb) · aim for {cfg.progress.min}–{cfg.progress.top} reps
-      </div>}
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <button onClick={() => step(-inc)} style={btn} aria-label={`minus ${inc}`}><Minus size={16} /></button>
-        <input type="number" inputMode="numeric" min={45} step={5} placeholder="e.g. 135"
-          value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? null : +e.target.value)}
-          style={{ flex: 1, textAlign: "center", background: C.panel2, color: C.text, border: `1px solid ${C.border}`,
-            borderRadius: 10, padding: "10px 8px", fontSize: 17, fontWeight: 700, fontFamily: FONT_DISPLAY }} />
-        <button onClick={() => step(inc)} style={btn} aria-label={`plus ${inc}`}><Plus size={16} /></button>
-        {compact && <span style={{ fontSize: 11, color: C.faint, flexShrink: 0 }}>lb</span>}
-      </div>
-    </div>
-  );
-}
-
-function LiftHistory({ history, weighted }) {
-  if (history === null) return null;                 // still loading — don't flash
-  return (
-    <Card>
-      <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: history.length ? 10 : 0 }}>
-        <History size={14} color={C.faint} />
-        <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13, color: C.muted }}>Recent sets</span>
-      </div>
-      {!history.length ? (
-        <div style={{ fontSize: 12, color: C.faint, marginTop: 8 }}>No sets logged yet — finish a set and it'll show up here with a weight suggestion.</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {history.map((h) => (
-            <div key={h.id} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, borderBottom: `1px solid ${C.border}`, paddingBottom: 8 }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>
-                  {weighted && h.weight != null ? `${h.weight} lb × ` : ""}{h.reps} rep{h.reps === 1 ? "" : "s"}
-                  <span style={{ fontWeight: 400, fontSize: 11.5, color: h.okReps === h.reps ? C.good : C.warn, marginLeft: 7 }}>{h.okReps}/{h.reps} clean</span>
-                </div>
-                {weighted && h.nextWeight != null && (
-                  <div style={{ fontSize: 11.5, color: h.nextWeight > (h.weight ?? 0) ? C.good : C.muted, marginTop: 2 }}>
-                    → suggested {h.nextWeight} lb next
-                  </div>
-                )}
-              </div>
-              <div style={{ fontSize: 11, color: C.faint, flexShrink: 0 }}>
-                {new Date(h.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
   );
 }
 
