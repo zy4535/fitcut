@@ -186,11 +186,15 @@ function sideClean(lms) {
   return p;
 }
 function wristNearBar(pts, bar) {
+  // Gripping = a wrist at BAR HEIGHT. The hands sit well inboard of the plate
+  // hub, so horizontal distance to the hub is meaningless from an angled side
+  // view — only the vertical level matters.
   if (!bar || bar.calStep !== 2) return false;
-  const bn = { x: bar.pos.x / bar.W, y: bar.pos.y / bar.H };
-  const reach = Math.max(0.06, (bar.radiusPx / bar.W) * 2.2);
+  const p = bar.smooth || bar.pos;
+  const by = p.y / bar.H;
+  const yTol = Math.max(0.05, (bar.radiusPx / bar.H) * 1.5);
   for (const w of [pts.wrL, pts.wrR]) {
-    if (w && vis(w) >= 0.4 && Math.hypot(w.x - bn.x, w.y - bn.y) < reach) return true;
+    if (w && vis(w) >= 0.3 && Math.abs(w.y - by) < yTol && Math.abs(w.x - p.x / bar.W) < 0.45) return true;
   }
   return false;
 }
@@ -547,7 +551,11 @@ function LiftCoach({ lift }) {
   const lockRef = useRef({ pos: null, miss: 0 }); // sticks to the lifter once armed
   const barRef = useRef(null);        // plate tracker state (clean)
   const trackCanvasRef = useRef(null); // small canvas the tracker reads pixels from
-  const [calStep, setCalStep] = useState(0); // 0 tap center · 1 tap edge · 2 locked
+  const [calStep, setCalStep] = useState(0); // 0 placing/adjusting dots · 2 locked
+  const [calPts, setCalPts] = useState({ c: null, e: null }); // track-canvas px
+  const calPtsRef = useRef({ c: null, e: null });
+  const dragRef = useRef(null);
+  function setCal(v) { calPtsRef.current = v; setCalPts(v); }
   const resetTracking = () => {
     trk.current = {
       phase: cfg.pattern === "bottom" ? "UP" : "STANDING",
@@ -663,8 +671,9 @@ function LiftCoach({ lift }) {
         const tc = document.createElement("canvas");
         tc.width = TW; tc.height = TH;
         trackCanvasRef.current = tc;
-        barRef.current = { calStep: 0, W: TW, H: TH, pos: null, center: null, radiusPx: 0, scale: 0, tpl: null, tplSize: 0, vy: 0, lastY: null, lastT: 0, lost: false, badFrames: 0, path: [] };
+        barRef.current = { calStep: 0, W: TW, H: TH, pos: null, smooth: null, center: null, radiusPx: 0, scale: 0, tpl: null, tplSize: 0, vy: 0, lastY: null, lastT: 0, lost: false, badFrames: 0, path: [] };
         setCalStep(0);
+        setCal({ c: null, e: null });
       }
       setStage("setup");
       cancelAnimationFrame(rafRef.current);
@@ -870,63 +879,91 @@ function LiftCoach({ lift }) {
     else {
       bar.badFrames = 0; bar.lost = false;
       const now = performance.now();
+      bar.pos = { x: bx, y: by };                    // raw match: search + template anchor
+      if (!bar.smooth) bar.smooth = { x: bx, y: by };
+      bar.smooth.x = bar.smooth.x * 0.55 + bx * 0.45; // smoothed: display, path, physics
+      bar.smooth.y = bar.smooth.y * 0.55 + by * 0.45;
       if (bar.lastY != null && now > bar.lastT) {
-        const inst = ((bar.lastY - by) / ((now - bar.lastT) / 1000)); // px/s upward
+        const inst = ((bar.lastY - bar.smooth.y) / ((now - bar.lastT) / 1000)); // px/s upward
         bar.vy = bar.vy * 0.6 + inst * 0.4;
       }
-      bar.lastY = by; bar.lastT = now;
-      bar.pos = { x: bx, y: by };
+      bar.lastY = bar.smooth.y; bar.lastT = now;
       // slow template refresh handles lighting shifts without drifting
       const fresh = grabGray(tctx, bx, by, size);
       for (let i = 0; i < bar.tpl.length; i++) bar.tpl[i] = bar.tpl[i] * 0.97 + fresh[i] * 0.03;
       if (liveRef.current && bar.path.length < 6000)
-        bar.path.push({ x: bx / bar.W, y: by / bar.H, t: now });
+        bar.path.push({ x: bar.smooth.x / bar.W, y: bar.smooth.y / bar.H, t: now });
     }
   }
-  function onVideoTap(e) {
+  function clientToTrack(e) {
     const bar = barRef.current;
-    if (!cfg.barTracked || !bar || stage !== "setup" || bar.calStep === 2) return;
     const el = e.currentTarget.querySelector("video");
+    if (!bar || !el) return null;
     const rect = el.getBoundingClientRect();
     let nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
     if (mirror) nx = 1 - nx;
-    const px = nx * bar.W, py = ny * bar.H;
-    if (bar.calStep === 0) {
-      bar.center = { x: px, y: py };
-      bar.calStep = 1; setCalStep(1);
-    } else {
-      const r = Math.hypot(px - bar.center.x, py - bar.center.y);
-      if (r < 6) return; // edge tap too close to center — ignore
-      bar.radiusPx = r;
-      bar.scale = (PLATE_DIAMETER_M / 2) / r; // meters per track-canvas pixel
-      bar.tplSize = Math.max(16, Math.min(44, Math.round(r * 1.1))) & ~1;
-      const tc = trackCanvasRef.current;
-      const tctx = tc.getContext("2d", { willReadFrequently: true });
-      tctx.drawImage(videoRef.current, 0, 0, bar.W, bar.H);
-      bar.tpl = grabGray(tctx, bar.center.x, bar.center.y, bar.tplSize);
-      bar.pos = { ...bar.center };
-      bar.lastY = null; bar.vy = 0; bar.lost = false; bar.badFrames = 0;
-      bar.calStep = 2; setCalStep(2);
-      say("Bar locked.", { force: true });
-    }
+    return { x: nx * bar.W, y: ny * bar.H, hitR: (28 / rect.width) * bar.W };
+  }
+  function onCalDown(e) {
+    const bar = barRef.current;
+    if (!cfg.barTracked || !bar || stage !== "setup" || calStep === 2) return;
+    const p = clientToTrack(e); if (!p) return;
+    const cur = calPtsRef.current;
+    if (cur.c && Math.hypot(p.x - cur.c.x, p.y - cur.c.y) < p.hitR) dragRef.current = "c";
+    else if (cur.e && Math.hypot(p.x - cur.e.x, p.y - cur.e.y) < p.hitR) dragRef.current = "e";
+    else if (!cur.c) { setCal({ ...cur, c: { x: p.x, y: p.y } }); dragRef.current = "c"; }
+    else if (!cur.e) { setCal({ ...cur, e: { x: p.x, y: p.y } }); dragRef.current = "e"; }
+    if (dragRef.current) e.currentTarget.setPointerCapture?.(e.pointerId);
+  }
+  function onCalMove(e) {
+    if (!dragRef.current) return;
+    const p = clientToTrack(e); if (!p) return;
+    setCal({ ...calPtsRef.current, [dragRef.current]: { x: p.x, y: p.y } });
+  }
+  function onCalUp() { dragRef.current = null; }
+  function lockBar() {
+    const bar = barRef.current;
+    const { c, e } = calPtsRef.current;
+    if (!bar || !c || !e) return;
+    const r = Math.hypot(e.x - c.x, e.y - c.y);
+    if (r < 6) return;
+    bar.center = { ...c };
+    bar.radiusPx = r;
+    bar.scale = (PLATE_DIAMETER_M / 2) / r; // meters per track-canvas pixel
+    bar.tplSize = Math.max(16, Math.min(44, Math.round(r * 1.1))) & ~1;
+    const tc = trackCanvasRef.current;
+    const tctx = tc.getContext("2d", { willReadFrequently: true });
+    tctx.drawImage(videoRef.current, 0, 0, bar.W, bar.H);
+    bar.tpl = grabGray(tctx, c.x, c.y, bar.tplSize);
+    bar.pos = { ...c }; bar.smooth = { ...c };
+    bar.lastY = null; bar.vy = 0; bar.lost = false; bar.badFrames = 0; bar.path = [];
+    bar.calStep = 2; setCalStep(2);
+    say("Bar locked.", { force: true });
   }
   function drawBarOverlay(ctx, w, h) {
     const bar = barRef.current;
     if (!bar || bar.calStep !== 2 || !bar.pos) return;
+    const bp = bar.smooth || bar.pos;
     const sx = w / bar.W, sy = h / bar.H;
     const trail = bar.path.slice(-140);
-    if (trail.length > 1) {
+    if (trail.length > 2) {
+      // quadratic curves through midpoints — no dot-to-dot jaggies
       ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      ctx.lineJoin = "round"; ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(trail[0].x * w, trail[0].y * h);
-      for (const p of trail) ctx.lineTo(p.x * w, p.y * h);
+      for (let i = 1; i < trail.length - 1; i++) {
+        const mx = (trail[i].x + trail[i + 1].x) / 2 * w;
+        const my = (trail[i].y + trail[i + 1].y) / 2 * h;
+        ctx.quadraticCurveTo(trail[i].x * w, trail[i].y * h, mx, my);
+      }
       ctx.stroke();
     }
     ctx.lineWidth = 3;
     ctx.strokeStyle = bar.lost ? "rgba(229,96,77,0.95)" : "rgba(61,214,196,0.95)";
     ctx.beginPath();
-    ctx.arc(bar.pos.x * sx, bar.pos.y * sy, Math.max(8, bar.radiusPx * sx * 0.35), 0, Math.PI * 2);
+    ctx.arc(bp.x * sx, bp.y * sy, Math.max(8, bar.radiusPx * sx * 0.35), 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -1021,7 +1058,7 @@ function LiftCoach({ lift }) {
           resetTracking();
           if (cfg.barTracked) {
             const bar = barRef.current;
-            trk.current.floorY = bar.pos.y / bar.H; // bar-on-floor baseline
+            trk.current.floorY = (bar.smooth || bar.pos).y / bar.H; // bar-on-floor baseline
           }
           lockRef.current = { pos: poseCenter(lms), miss: 0 };
           say("Body in frame. Please begin.", { force: true });
@@ -1095,7 +1132,8 @@ function LiftCoach({ lift }) {
     const bar = barRef.current;
     if (!bar || bar.calStep !== 2) return;
     if (bar.lost) { setHint("Lost the plate — searching…"); return; }
-    const bn = { x: bar.pos.x / bar.W, y: bar.pos.y / bar.H };
+    const bp = bar.smooth || bar.pos;
+    const bn = { x: bp.x / bar.W, y: bp.y / bar.H };
     const vUp = bar.vy * bar.scale;                 // m/s, + = up
     const mPerNX = bar.W * bar.scale;               // meters per normalized x-unit
     const rawKnee = angleDeg(pts.hip, pts.knee, pts.ankle);
@@ -1290,7 +1328,8 @@ function LiftCoach({ lift }) {
 
       {(stage === "loading" || stage === "setup" || stage === "live") && (
         <>
-          <div onClick={onVideoTap} style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000", display: stage === "loading" ? "none" : "block", cursor: cfg.barTracked && stage === "setup" && calStep !== 2 ? "crosshair" : "default" }}>
+          <div onPointerDown={onCalDown} onPointerMove={onCalMove} onPointerUp={onCalUp} onPointerCancel={onCalUp}
+            style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000", display: stage === "loading" ? "none" : "block", cursor: cfg.barTracked && stage === "setup" && calStep !== 2 ? "crosshair" : "default", touchAction: cfg.barTracked && stage === "setup" && calStep !== 2 ? "none" : "auto" }}>
             <video ref={videoRef} playsInline muted style={{ width: "100%", display: "block", transform: mirror ? "scaleX(-1)" : "none" }} />
             <canvas ref={canvasRef} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", transform: mirror ? "scaleX(-1)" : "none" }} />
             {stage === "live" && (
@@ -1306,10 +1345,16 @@ function LiftCoach({ lift }) {
               </div>
             )}
             {flash && <div style={{ position: "absolute", inset: 0, border: `6px solid ${C.good}`, borderRadius: 14, pointerEvents: "none" }} />}
-            {cfg.barTracked && stage === "setup" && calStep !== 2 && (
-              <div style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%,-50%)", background: "rgba(15,17,21,0.85)", color: C.teal, fontSize: 13.5, fontWeight: 700, padding: "10px 16px", borderRadius: 12, textAlign: "center", pointerEvents: "none" }}>
-                {calStep === 0 ? "Tap the CENTER of a plate" : "Now tap the EDGE of the same plate"}
-              </div>
+            {cfg.barTracked && stage === "setup" && calStep !== 2 && barRef.current && (
+              <svg viewBox={`0 0 ${barRef.current.W} ${barRef.current.H}`}
+                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", transform: mirror ? "scaleX(-1)" : "none" }}>
+                {calPts.c && calPts.e && (
+                  <circle cx={calPts.c.x} cy={calPts.c.y} r={Math.hypot(calPts.e.x - calPts.c.x, calPts.e.y - calPts.c.y)}
+                    fill="none" stroke="rgba(229,96,77,0.85)" strokeWidth="2" strokeDasharray="6 4" />
+                )}
+                {calPts.c && <circle cx={calPts.c.x} cy={calPts.c.y} r="7" fill="#E5604D" stroke="#fff" strokeWidth="2.5" />}
+                {calPts.e && <circle cx={calPts.e.x} cy={calPts.e.y} r="7" fill="#fff" stroke="#E5604D" strokeWidth="3" />}
+              </svg>
             )}
             {hint && (
               <div style={{ position: "absolute", bottom: 10, left: "50%", transform: "translateX(-50%)", background: "rgba(15,17,21,0.85)", color: C.warn, fontSize: 12, padding: "6px 12px", borderRadius: 999, whiteSpace: "nowrap", maxWidth: "92%", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</div>
@@ -1339,20 +1384,32 @@ function LiftCoach({ lift }) {
               {devices.length <= 1 && !zoomCaps && (
                 <div style={{ fontSize: 11.5, color: C.faint }}>This browser doesn't expose zoom or extra lenses — physically moving the tripod is the fallback.</div>
               )}
+              {cfg.barTracked && stage === "setup" && calStep !== 2 && (
+                <div style={{ fontSize: 11.5, color: C.muted, lineHeight: 1.5 }}>
+                  <span style={{ color: "#E5604D", fontWeight: 700 }}>Red dot</span> = plate center · <span style={{ color: C.text, fontWeight: 700 }}>white dot</span> = plate edge.
+                  Tap to place, drag to fine-tune until the circle hugs the plate, then Lock bar.
+                </div>
+              )}
             </div>
           </Card>
           )}
 
           {stage === "setup" && (
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={beginSet} disabled={cfg.barTracked && calStep !== 2}
-                style={{ flex: 1, background: cfg.barTracked && calStep !== 2 ? C.panel2 : C.teal, color: cfg.barTracked && calStep !== 2 ? C.faint : "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: cfg.barTracked && calStep !== 2 ? "default" : "pointer" }}>
-                {cfg.barTracked && calStep !== 2 ? "Tap the plate first" : `Start set ${recOn ? "· rec" : ""}`}
-              </button>
+              {cfg.barTracked && calStep !== 2 ? (
+                <button onClick={lockBar} disabled={!calPts.c || !calPts.e}
+                  style={{ flex: 1, background: calPts.c && calPts.e ? C.teal : C.panel2, color: calPts.c && calPts.e ? "#06231F" : C.faint, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: calPts.c && calPts.e ? "pointer" : "default" }}>
+                  {!calPts.c ? "Tap the plate center" : !calPts.e ? "Tap the plate edge" : "Lock bar"}
+                </button>
+              ) : (
+                <button onClick={beginSet} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
+                  Start set {recOn ? "· rec" : ""}
+                </button>
+              )}
               {cfg.barTracked && calStep === 2 && (
                 <button onClick={() => { const b = barRef.current; if (b) { b.calStep = 0; b.tpl = null; b.path = []; } setCalStep(0); }}
                   style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 12px", fontSize: 12, cursor: "pointer" }}>
-                  Re-tap bar
+                  Adjust bar
                 </button>
               )}
               <button onClick={() => { stopCamera(); setStage("idle"); }} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>Cancel</button>
@@ -1525,10 +1582,16 @@ function BarPathCard({ reps }) {
         {withPath.map((r, i) => {
           const col = r.caught ? C.good : C.warn;
           const op = 0.35 + 0.65 * ((i + 1) / withPath.length); // later reps brighter
+          const P = r.path.map((p) => [(p.x - minX) * s + ox, (p.y - minY) * s + oy]);
+          let d = `M ${P[0][0].toFixed(1)} ${P[0][1].toFixed(1)}`;
+          for (let j = 1; j < P.length - 1; j++) {
+            const mx = (P[j][0] + P[j + 1][0]) / 2, my = (P[j][1] + P[j + 1][1]) / 2;
+            d += ` Q ${P[j][0].toFixed(1)} ${P[j][1].toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)}`;
+          }
           return (
             <g key={i}>
-              <polyline points={r.path.map(px).join(" ")} fill="none" stroke={col} strokeWidth="2" opacity={op} strokeLinejoin="round" strokeLinecap="round" />
-              <circle cx={px(r.path[0]).split(",")[0]} cy={px(r.path[0]).split(",")[1]} r="3" fill={col} opacity={op} />
+              <path d={d} fill="none" stroke={col} strokeWidth="2" opacity={op} strokeLinejoin="round" strokeLinecap="round" />
+              <circle cx={P[0][0]} cy={P[0][1]} r="3" fill={col} opacity={op} />
             </g>
           );
         })}
