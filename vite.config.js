@@ -7,6 +7,11 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
+      workbox: {
+        skipWaiting: true,        // new deploy takes over immediately
+        clientsClaim: true,       // ...including tabs that are already open
+        cleanupOutdatedCaches: true,
+      },
       includeAssets: ["apple-touch-icon.png", "favicon.ico"],
       manifest: {
         name: "FitCut",
