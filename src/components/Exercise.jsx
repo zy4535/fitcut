@@ -179,6 +179,22 @@ function framingPullup(lms) {
   return "";
 }
 
+function sideClean(lms) {
+  const p = sideBody(lms);
+  if (!p) return null;
+  p.wrL = lms[LM.L_WR]; p.wrR = lms[LM.R_WR];
+  return p;
+}
+function wristNearBar(pts, bar) {
+  if (!bar || bar.calStep !== 2) return false;
+  const bn = { x: bar.pos.x / bar.W, y: bar.pos.y / bar.H };
+  const reach = Math.max(0.06, (bar.radiusPx / bar.W) * 2.2);
+  for (const w of [pts.wrL, pts.wrR]) {
+    if (w && vis(w) >= 0.4 && Math.hypot(w.x - bn.x, w.y - bn.y) < reach) return true;
+  }
+  return false;
+}
+
 function framingFullBody(lms) {
   // legs-anchored: with a plate on the back the model may fake the shoulders,
   // so framing is judged from hips/knees/ankles, which stay visible
@@ -212,6 +228,10 @@ const BENCH_ROM = 90, FOREARM_FLAG = 25;
 const PUSHUP_ROM = 90, BODYLINE_FLAG = 160;
 const PU_TOP = 140, PU_FULL_HANG = 160, SWING_FLAG = 0.5;
 const DL_SETUP_HIP = 125, DL_LOCK_HIP = 165, DL_LOCK_LEAN = 20;
+// power clean
+const PLATE_DIAMETER_M = 0.45;      // competition bumpers are standardized
+const CLEAN_HIP_HIGH = 0.45, CLEAN_HIP_LOW = 1.0;  // hip start ratio flags
+const CLEAN_JUMP_M = 0.08, CLEAN_LOOP_M = 0.12;    // foot travel / bar loop flags
 
 const LIFTS = {
   squat: {
@@ -418,6 +438,48 @@ const LIFTS = {
     },
   },
 
+  clean: {
+    label: "Power clean",
+    usesArms: false,
+    barTracked: true,
+    blurb: "Bar path + velocity tracking, start position, foot travel, bar loop.",
+    setupCopy: <>Side view, 2–3 m away, whole body in frame. After the camera opens, <b style={{ color: C.text }}>tap the center of a plate, then its edge</b> — that locks the bar tracker and calibrates real units (bumpers are 45 cm). Then start the set, walk in, and grip the bar; I'll tell you when to begin. Caught reps count; misses get "no catch."</>,
+    pattern: "bar",
+    okLabel: "Caught",
+    pick: sideClean,
+    framing: framingFullBody,
+    repOk: (r) => r.caught,
+    chip: (r) => `${r.peakV.toFixed(2)} m/s · ${(r.pullMs / 1000).toFixed(1)}s${r.caught ? "" : " · miss"}`,
+    chart: { kind: "bars", title: "Peak bar velocity per rep (m/s)", value: (r) => r.peakV, unit: "", dec: 2 },
+    notes: (reps) => {
+      const out = [];
+      const caught = reps.filter((r) => r.caught);
+      const miss = reps.length - caught.length;
+      if (miss) out.push({ tone: "warn", text: `${miss} attempt${miss > 1 ? "s" : ""} weren't caught — they're the ✕ bars.` });
+      else if (caught.length) out.push({ tone: "good", text: `All ${caught.length} attempts caught.` });
+      const hips = caught.filter((r) => r.hipRatio != null);
+      if (hips.length) {
+        const avg = hips.reduce((a, r) => a + r.hipRatio, 0) / hips.length;
+        if (avg < CLEAN_HIP_HIGH) out.push({ tone: "warn", text: "Hips are starting high (back nearly horizontal) — set them lower with your chest up before you pull." });
+        else if (avg > CLEAN_HIP_LOW) out.push({ tone: "warn", text: "Hips are starting very low (squatty setup) — raise them until your shoulders are over the bar." });
+        else out.push({ tone: "good", text: "Start position looks solid — hips between knees and shoulders." });
+      }
+      const jump = caught.filter((r) => Math.abs(r.jumpM) > CLEAN_JUMP_M);
+      if (jump.length) {
+        const worst = jump.reduce((a, r) => (Math.abs(r.jumpM) > Math.abs(a.jumpM) ? r : a));
+        out.push({ tone: "warn", text: `Your feet traveled ${worst.jumpM > 0 ? "forward" : "backward"} up to ${Math.round(Math.abs(worst.jumpM) * 100)} cm between setup and catch — aim to land where you started.` });
+      }
+      const loop = caught.filter((r) => r.loopM > CLEAN_LOOP_M);
+      if (loop.length)
+        out.push({ tone: "warn", text: `The bar looped up to ${Math.round(Math.max(...loop.map((r) => r.loopM)) * 100)} cm away from your hips on ${loop.length} rep${loop.length > 1 ? "s" : ""} — keep it brushing your thighs through the pull.` });
+      if (caught.length >= 3 && caught[caught.length - 1].peakV < caught[0].peakV * 0.85)
+        out.push({ tone: "warn", text: `Peak bar speed fell ~${Math.round((1 - caught[caught.length - 1].peakV / caught[0].peakV) * 100)}% across the set — fatigue is setting in.` });
+      if (caught.length)
+        out.push({ tone: "good", text: `Best bar speed: ${Math.max(...caught.map((r) => r.peakV)).toFixed(2)} m/s.` });
+      return out;
+    },
+  },
+
   deadlift: {
     label: "Deadlift",
     usesArms: false,
@@ -483,6 +545,9 @@ function LiftCoach({ lift }) {
 
   const trk = useRef(null);
   const lockRef = useRef({ pos: null, miss: 0 }); // sticks to the lifter once armed
+  const barRef = useRef(null);        // plate tracker state (clean)
+  const trackCanvasRef = useRef(null); // small canvas the tracker reads pixels from
+  const [calStep, setCalStep] = useState(0); // 0 tap center · 1 tap edge · 2 locked
   const resetTracking = () => {
     trk.current = {
       phase: cfg.pattern === "bottom" ? "UP" : "STANDING",
@@ -593,6 +658,14 @@ function LiftCoach({ lift }) {
       resetTracking();
       repsRef.current = []; setReps([]);
       liveRef.current = false; armedRef.current = false; setArmed(false);
+      if (cfg.barTracked) {
+        const TW = 320, TH = Math.round(320 * (v.videoHeight / v.videoWidth)) || 426;
+        const tc = document.createElement("canvas");
+        tc.width = TW; tc.height = TH;
+        trackCanvasRef.current = tc;
+        barRef.current = { calStep: 0, W: TW, H: TH, pos: null, center: null, radiusPx: 0, scale: 0, tpl: null, tplSize: 0, vy: 0, lastY: null, lastT: 0, lost: false, badFrames: 0, path: [] };
+        setCalStep(0);
+      }
       setStage("setup");
       cancelAnimationFrame(rafRef.current);
       rafRef.current = requestAnimationFrame(loop);
@@ -715,6 +788,8 @@ function LiftCoach({ lift }) {
     try { result = landmarkerRef.current.detectForVideo(v, performance.now()); }
     catch { rafRef.current = requestAnimationFrame(loop); return; }
 
+    if (cfg.barTracked) updateBarTrack(v);
+
     const lms = pickPerson(result?.landmarks || []);
     if (lms) {
       drawSkeleton(ctx, lms, c.width, c.height);
@@ -724,12 +799,15 @@ function LiftCoach({ lift }) {
       if (trk.current) trk.current.goodStreak = 0;
     }
 
-    // burn video + skeleton + rep count into the recording
+    if (cfg.barTracked) drawBarOverlay(ctx, c.width, c.height);
+
+    // burn video + skeleton + bar trail + rep count into the recording
     const rc = recCanvasRef.current;
     if (rc && recorderRef.current) {
       const rctx = rc.getContext("2d");
       rctx.drawImage(v, 0, 0, rc.width, rc.height);
       if (lms) drawSkeleton(rctx, lms, rc.width, rc.height);
+      if (cfg.barTracked) drawBarOverlay(rctx, rc.width, rc.height);
       const n = repsRef.current.length;
       rctx.font = `900 ${Math.round(rc.height * 0.07)}px system-ui, sans-serif`;
       rctx.fillStyle = "rgba(0,0,0,0.55)";
@@ -738,6 +816,118 @@ function LiftCoach({ lift }) {
       rctx.fillText(String(n), Math.round(rc.height * 0.035), Math.round(rc.height * 0.085));
     }
     rafRef.current = requestAnimationFrame(loop);
+  }
+
+  /* ---- plate tracker (clean): grayscale template matching, on-device ---- */
+  function grabGray(ctx, cx, cy, size) {
+    const half = size >> 1;
+    const x = Math.max(0, Math.min(barRef.current.W - size, Math.round(cx - half)));
+    const y = Math.max(0, Math.min(barRef.current.H - size, Math.round(cy - half)));
+    const d = ctx.getImageData(x, y, size, size).data;
+    const g = new Float32Array(size * size);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
+    return g;
+  }
+  function ssdAt(frame, fw, tpl, size, x, y) {
+    let sum = 0;
+    for (let ty = 0; ty < size; ty += 2) {
+      const rowF = (y + ty) * fw + x, rowT = ty * size;
+      for (let tx = 0; tx < size; tx += 2) {
+        const d = frame[rowF + tx] - tpl[rowT + tx];
+        sum += d * d;
+      }
+    }
+    return sum;
+  }
+  function grayFrame(ctx, w, h) {
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const g = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
+    return g;
+  }
+  function updateBarTrack(video) {
+    const bar = barRef.current, tc = trackCanvasRef.current;
+    if (!bar || bar.calStep !== 2 || !tc) return;
+    const tctx = tc.getContext("2d", { willReadFrequently: true });
+    tctx.drawImage(video, 0, 0, bar.W, bar.H);
+    const frame = grayFrame(tctx, bar.W, bar.H);
+    const size = bar.tplSize, half = size >> 1;
+    const R = bar.lost ? Math.round(bar.radiusPx * 3) : Math.max(20, Math.round(bar.radiusPx * 1.3));
+    let best = Infinity, bx = bar.pos.x, by = bar.pos.y;
+    const x0 = Math.max(0, Math.round(bar.pos.x - half - R)), x1 = Math.min(bar.W - size, Math.round(bar.pos.x - half + R));
+    const y0 = Math.max(0, Math.round(bar.pos.y - half - R)), y1 = Math.min(bar.H - size, Math.round(bar.pos.y - half + R));
+    for (let y = y0; y <= y1; y += 3) for (let x = x0; x <= x1; x += 3) {
+      const v2 = ssdAt(frame, bar.W, bar.tpl, size, x, y);
+      if (v2 < best) { best = v2; bx = x + half; by = y + half; }
+    }
+    for (let y = Math.max(y0, by - half - 3); y <= Math.min(y1, by - half + 3); y++)
+      for (let x = Math.max(x0, bx - half - 3); x <= Math.min(x1, bx - half + 3); x++) {
+        const v2 = ssdAt(frame, bar.W, bar.tpl, size, x, y);
+        if (v2 < best) { best = v2; bx = x + half; by = y + half; }
+      }
+    const quality = best / (size * size * 64); // rough per-pixel error
+    if (quality > 45) { if (++bar.badFrames > 20) bar.lost = true; }
+    else {
+      bar.badFrames = 0; bar.lost = false;
+      const now = performance.now();
+      if (bar.lastY != null && now > bar.lastT) {
+        const inst = ((bar.lastY - by) / ((now - bar.lastT) / 1000)); // px/s upward
+        bar.vy = bar.vy * 0.6 + inst * 0.4;
+      }
+      bar.lastY = by; bar.lastT = now;
+      bar.pos = { x: bx, y: by };
+      // slow template refresh handles lighting shifts without drifting
+      const fresh = grabGray(tctx, bx, by, size);
+      for (let i = 0; i < bar.tpl.length; i++) bar.tpl[i] = bar.tpl[i] * 0.97 + fresh[i] * 0.03;
+      if (liveRef.current && bar.path.length < 6000)
+        bar.path.push({ x: bx / bar.W, y: by / bar.H, t: now });
+    }
+  }
+  function onVideoTap(e) {
+    const bar = barRef.current;
+    if (!cfg.barTracked || !bar || stage !== "setup" || bar.calStep === 2) return;
+    const el = e.currentTarget.querySelector("video");
+    const rect = el.getBoundingClientRect();
+    let nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    if (mirror) nx = 1 - nx;
+    const px = nx * bar.W, py = ny * bar.H;
+    if (bar.calStep === 0) {
+      bar.center = { x: px, y: py };
+      bar.calStep = 1; setCalStep(1);
+    } else {
+      const r = Math.hypot(px - bar.center.x, py - bar.center.y);
+      if (r < 6) return; // edge tap too close to center — ignore
+      bar.radiusPx = r;
+      bar.scale = (PLATE_DIAMETER_M / 2) / r; // meters per track-canvas pixel
+      bar.tplSize = Math.max(16, Math.min(44, Math.round(r * 1.1))) & ~1;
+      const tc = trackCanvasRef.current;
+      const tctx = tc.getContext("2d", { willReadFrequently: true });
+      tctx.drawImage(videoRef.current, 0, 0, bar.W, bar.H);
+      bar.tpl = grabGray(tctx, bar.center.x, bar.center.y, bar.tplSize);
+      bar.pos = { ...bar.center };
+      bar.lastY = null; bar.vy = 0; bar.lost = false; bar.badFrames = 0;
+      bar.calStep = 2; setCalStep(2);
+      say("Bar locked.", { force: true });
+    }
+  }
+  function drawBarOverlay(ctx, w, h) {
+    const bar = barRef.current;
+    if (!bar || bar.calStep !== 2 || !bar.pos) return;
+    const sx = w / bar.W, sy = h / bar.H;
+    const trail = bar.path.slice(-140);
+    if (trail.length > 1) {
+      ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath();
+      ctx.moveTo(trail[0].x * w, trail[0].y * h);
+      for (const p of trail) ctx.lineTo(p.x * w, p.y * h);
+      ctx.stroke();
+    }
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = bar.lost ? "rgba(229,96,77,0.95)" : "rgba(61,214,196,0.95)";
+    ctx.beginPath();
+    ctx.arc(bar.pos.x * sx, bar.pos.y * sy, Math.max(8, bar.radiusPx * sx * 0.35), 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   /* Choose which detected person to track. Before lock: the largest pose
@@ -816,19 +1006,31 @@ function LiftCoach({ lift }) {
     /* arming */
     if (liveRef.current && !armedRef.current) {
       setPhaseLabel("framing…");
-      if (!issue && pts) {
+      let waitMsg = issue;
+      let ready = !issue && !!pts;
+      if (ready && cfg.barTracked) {
+        const bar = barRef.current;
+        if (!bar || bar.calStep !== 2 || bar.lost) { ready = false; waitMsg = "I lost the plate — cancel and re-tap it."; }
+        else if (!wristNearBar(pts, bar)) { ready = false; waitMsg = "Grip the bar when you're ready."; }
+      }
+      if (waitMsg) setHint(waitMsg);
+      if (ready) {
         t.goodStreak++;
         if (t.goodStreak >= ARM_FRAMES) {
           armedRef.current = true; setArmed(true);
           resetTracking();
+          if (cfg.barTracked) {
+            const bar = barRef.current;
+            trk.current.floorY = bar.pos.y / bar.H; // bar-on-floor baseline
+          }
           lockRef.current = { pos: poseCenter(lms), miss: 0 };
           say("Body in frame. Please begin.", { force: true });
         }
       } else {
         t.goodStreak = 0;
-        if (issue && performance.now() - t.lastHintSpoke > 5000) {
+        if (waitMsg && performance.now() - t.lastHintSpoke > 5000) {
           t.lastHintSpoke = performance.now();
-          say(issue, { force: true });
+          say(waitMsg, { force: true });
         }
       }
       return;
@@ -837,6 +1039,7 @@ function LiftCoach({ lift }) {
     if (!liveRef.current) { setPhaseLabel("ready"); return; }
 
     if (cfg.pattern === "top") analyzeTop(pts, t);
+    else if (cfg.pattern === "bar") analyzeClean(pts, t);
     else analyzeDeadlift(pts, t);
   }
 
@@ -884,6 +1087,83 @@ function LiftCoach({ lift }) {
         }
         break;
     }
+  }
+
+  /* power clean: bar height/velocity segments the lift; pose is sampled at
+     checkpoints (start position at liftoff, knee angle for the recovery) */
+  function analyzeClean(pts, t) {
+    const bar = barRef.current;
+    if (!bar || bar.calStep !== 2) return;
+    if (bar.lost) { setHint("Lost the plate — searching…"); return; }
+    const bn = { x: bar.pos.x / bar.W, y: bar.pos.y / bar.H };
+    const vUp = bar.vy * bar.scale;                 // m/s, + = up
+    const mPerNX = bar.W * bar.scale;               // meters per normalized x-unit
+    const rawKnee = angleDeg(pts.hip, pts.knee, pts.ankle);
+    t.kEMA = t.kEMA == null ? rawKnee : t.kEMA * 0.7 + rawKnee * 0.3;
+    if (t.floorY == null) t.floorY = bn.y;
+
+    switch (t.phase) {
+      case "STANDING": // reused as FLOOR/ready
+        setPhaseLabel("set");
+        if (bn.y < t.floorY - 0.04 && vUp > 0.25) {
+          t.phase = "PULLING";
+          t.repStart = performance.now();
+          t.peakV = vUp; t.minBarY = bn.y; t.stillFrames = 0;
+          t.pathStart = Math.max(0, bar.path.length - 3);
+          t.startAnkleX = pts.ankle.x; t.startBarX = bn.x;
+          t.hipRatio = pts.shOk ? (pts.hip.y - pts.sh.y) / Math.max(0.001, pts.knee.y - pts.sh.y) : null;
+          t.maxLoop = 0;
+        }
+        break;
+      case "PULLING":
+        setPhaseLabel("pull");
+        t.peakV = Math.max(t.peakV, vUp);
+        t.minBarY = Math.min(t.minBarY, bn.y);
+        t.maxLoop = Math.max(t.maxLoop, Math.abs(bn.x - pts.hip.x));
+        if (bn.y < t.floorY - 0.15 && Math.abs(vUp) < 0.2) {
+          if (++t.stillFrames >= 7) { t.phase = "CAUGHT"; t.catchAnkleX = pts.ankle.x; }
+        } else t.stillFrames = 0;
+        if (bn.y > t.floorY - 0.05 && performance.now() - t.repStart > 500) {
+          countClean(t, bar, mPerNX, pts, false);   // came back down — no catch
+          t.phase = "STANDING";
+        }
+        break;
+      case "CAUGHT":
+        setPhaseLabel("catch");
+        if (t.kEMA >= 150) {                        // stood the catch up
+          countClean(t, bar, mPerNX, pts, true);
+          t.phase = "RACKED";
+        } else if (bn.y > t.floorY - 0.05) {        // dropped it from the catch
+          countClean(t, bar, mPerNX, pts, false);
+          t.phase = "STANDING";
+        }
+        break;
+      case "RACKED":
+        setPhaseLabel("racked");
+        if (bn.y > t.floorY - 0.05) t.phase = "STANDING"; // bar back on the floor
+        break;
+    }
+  }
+  function countClean(t, bar, mPerNX, pts, caught) {
+    const raw = bar.path.slice(t.pathStart);
+    const step = Math.max(1, Math.ceil(raw.length / 60));
+    const path = raw.filter((_, i) => i % step === 0).map((p) => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3) }));
+    const rep = {
+      caught,
+      peakV: +t.peakV.toFixed(2),
+      pullMs: Math.round(performance.now() - t.repStart),
+      hipRatio: t.hipRatio == null ? null : +t.hipRatio.toFixed(2),
+      jumpM: +(((t.catchAnkleX ?? pts.ankle.x) - t.startAnkleX) * mPerNX).toFixed(3),
+      loopM: +(t.maxLoop * mPerNX).toFixed(3),
+      path,
+    };
+    repsRef.current = [...repsRef.current, rep];
+    setReps(repsRef.current);
+    if (caught) {
+      const n = repsRef.current.filter((r) => r.caught).length;
+      say(String(n), { force: true });
+      setFlash(true); setTimeout(() => setFlash(false), 600);
+    } else say("No catch.", { force: true });
   }
 
   /* deadlift: start standing, rep = pull from the floor to lockout */
@@ -939,7 +1219,7 @@ function LiftCoach({ lift }) {
 
   /* ------------- summary ------------- */
   const okReps = reps.filter((r) => cfg.repOk(r)).length;
-  const msKey = cfg.pattern === "bottom" ? "pullMs" : "ms";
+  const msKey = cfg.pattern === "top" ? "ms" : "pullMs";
   const avgSec = reps.length ? (reps.reduce((a, r) => a + r[msKey], 0) / reps.length / 1000).toFixed(1) : null;
 
   /* ================================ render ================================ */
@@ -1010,7 +1290,7 @@ function LiftCoach({ lift }) {
 
       {(stage === "loading" || stage === "setup" || stage === "live") && (
         <>
-          <div style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000", display: stage === "loading" ? "none" : "block" }}>
+          <div onClick={onVideoTap} style={{ position: "relative", borderRadius: 14, overflow: "hidden", border: `1px solid ${C.border}`, background: "#000", display: stage === "loading" ? "none" : "block", cursor: cfg.barTracked && stage === "setup" && calStep !== 2 ? "crosshair" : "default" }}>
             <video ref={videoRef} playsInline muted style={{ width: "100%", display: "block", transform: mirror ? "scaleX(-1)" : "none" }} />
             <canvas ref={canvasRef} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", transform: mirror ? "scaleX(-1)" : "none" }} />
             {stage === "live" && (
@@ -1026,6 +1306,11 @@ function LiftCoach({ lift }) {
               </div>
             )}
             {flash && <div style={{ position: "absolute", inset: 0, border: `6px solid ${C.good}`, borderRadius: 14, pointerEvents: "none" }} />}
+            {cfg.barTracked && stage === "setup" && calStep !== 2 && (
+              <div style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%,-50%)", background: "rgba(15,17,21,0.85)", color: C.teal, fontSize: 13.5, fontWeight: 700, padding: "10px 16px", borderRadius: 12, textAlign: "center", pointerEvents: "none" }}>
+                {calStep === 0 ? "Tap the CENTER of a plate" : "Now tap the EDGE of the same plate"}
+              </div>
+            )}
             {hint && (
               <div style={{ position: "absolute", bottom: 10, left: "50%", transform: "translateX(-50%)", background: "rgba(15,17,21,0.85)", color: C.warn, fontSize: 12, padding: "6px 12px", borderRadius: 999, whiteSpace: "nowrap", maxWidth: "92%", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</div>
             )}
@@ -1060,9 +1345,16 @@ function LiftCoach({ lift }) {
 
           {stage === "setup" && (
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={beginSet} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
-                Start set {recOn ? "· rec" : ""}
+              <button onClick={beginSet} disabled={cfg.barTracked && calStep !== 2}
+                style={{ flex: 1, background: cfg.barTracked && calStep !== 2 ? C.panel2 : C.teal, color: cfg.barTracked && calStep !== 2 ? C.faint : "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: cfg.barTracked && calStep !== 2 ? "default" : "pointer" }}>
+                {cfg.barTracked && calStep !== 2 ? "Tap the plate first" : `Start set ${recOn ? "· rec" : ""}`}
               </button>
+              {cfg.barTracked && calStep === 2 && (
+                <button onClick={() => { const b = barRef.current; if (b) { b.calStep = 0; b.tpl = null; b.path = []; } setCalStep(0); }}
+                  style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 12px", fontSize: 12, cursor: "pointer" }}>
+                  Re-tap bar
+                </button>
+              )}
               <button onClick={() => { stopCamera(); setStage("idle"); }} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>Cancel</button>
             </div>
           )}
@@ -1083,8 +1375,9 @@ function LiftCoach({ lift }) {
                 <div style={{ display: "flex", gap: 22 }}>
                   <SumStat label="Reps" value={reps.length} />
                   <SumStat label={cfg.okLabel || (cfg.pattern === "bottom" ? "Locked out" : "Full range")} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
-                  <SumStat label={cfg.pattern === "bottom" ? "Avg pull" : "Avg tempo"} value={`${avgSec}s`} />
+                  <SumStat label={cfg.pattern === "top" ? "Avg tempo" : "Avg pull"} value={`${avgSec}s`} />
                 </div>
+                {cfg.barTracked && <BarPathCard reps={reps} />}
                 <RepChart reps={reps} cfg={cfg} />
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {reps.map((r, i) => (
@@ -1134,7 +1427,7 @@ function SumStat({ label, value, color }) {
    "margin" — bars around a dashed baseline (squat depth, bench range)
    "bars"   — plain bars from zero (deadlift pull time)               */
 function RepChart({ reps, cfg }) {
-  const { kind, title, value, unit, legendA = "down (s)", legendB = "up (s)" } = cfg.chart;
+  const { kind, title, value, unit, dec = 1, legendA = "down (s)", legendB = "up (s)" } = cfg.chart;
   const W = 320, H = 132, padL = 6, padB = 18;
 
   return (
@@ -1194,7 +1487,7 @@ function RepChart({ reps, cfg }) {
                 return (
                   <g key={i}>
                     <rect x={x} y={y0 - h} width={bw} height={h} rx="3" fill={ok ? C.good : C.warn} opacity="0.85" />
-                    <text x={x + bw / 2} y={y0 - h - 4} fontSize="8.5" fill={C.muted} textAnchor="middle">{v.toFixed(1)}{unit}</text>
+                    <text x={x + bw / 2} y={y0 - h - 4} fontSize="8.5" fill={C.muted} textAnchor="middle">{v.toFixed(dec)}{unit}</text>
                     <text x={x + bw / 2} y={H - 4} fontSize="9" fontWeight="700" fill={ok ? C.good : C.warn} textAnchor="middle">{i + 1}{ok ? "✓" : "✕"}</text>
                   </g>
                 );
@@ -1202,6 +1495,43 @@ function RepChart({ reps, cfg }) {
             </>
           );
         })()}
+      </svg>
+    </div>
+  );
+}
+
+
+/* Overlaid bar paths for the set, camera view. Green = caught, amber = miss. */
+function BarPathCard({ reps }) {
+  const withPath = reps.filter((r) => r.path && r.path.length > 2);
+  if (!withPath.length) return null;
+  let minX = 1, maxX = 0, minY = 1, maxY = 0;
+  for (const r of withPath) for (const p of r.path) {
+    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+  }
+  const padN = 0.03;
+  minX -= padN; maxX += padN; minY -= padN; maxY += padN;
+  const W = 300, H = 240;
+  const s = Math.min(W / (maxX - minX), H / (maxY - minY));
+  const ox = (W - (maxX - minX) * s) / 2, oy = (H - (maxY - minY) * s) / 2;
+  const px = (p) => `${((p.x - minX) * s + ox).toFixed(1)},${((p.y - minY) * s + oy).toFixed(1)}`;
+  return (
+    <div>
+      <div style={{ fontSize: 11.5, color: C.faint, marginBottom: 6 }}>
+        Bar path per rep (camera view) — dot marks liftoff
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", background: C.panel2, borderRadius: 10 }}>
+        {withPath.map((r, i) => {
+          const col = r.caught ? C.good : C.warn;
+          const op = 0.35 + 0.65 * ((i + 1) / withPath.length); // later reps brighter
+          return (
+            <g key={i}>
+              <polyline points={r.path.map(px).join(" ")} fill="none" stroke={col} strokeWidth="2" opacity={op} strokeLinejoin="round" strokeLinecap="round" />
+              <circle cx={px(r.path[0]).split(",")[0]} cy={px(r.path[0]).split(",")[1]} r="3" fill={col} opacity={op} />
+            </g>
+          );
+        })}
       </svg>
     </div>
   );
