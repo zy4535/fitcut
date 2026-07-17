@@ -800,8 +800,10 @@ function LiftCoach({ lift }) {
     if (cfg.barTracked) updateBarTrack(v);
 
     const lms = pickPerson(result?.landmarks || []);
-    if (lms) {
-      drawSkeleton(ctx, lms, c.width, c.height);
+    if (lms) drawSkeleton(ctx, lms, c.width, c.height);
+    if (cfg.barTracked) {
+      barLoopTick(lms); // the bar is the source of truth; pose is optional garnish
+    } else if (lms) {
       analyze(lms);
     } else {
       setHint("No one in frame — adjust the camera so I can see you.");
@@ -854,40 +856,68 @@ function LiftCoach({ lift }) {
     for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = d[j] * 0.3 + d[j + 1] * 0.59 + d[j + 2] * 0.11;
     return g;
   }
+  function searchPatch(frame, bar, tpl, cx, cy, R, coarse) {
+    const size = bar.tplSize, half = size >> 1;
+    let best = Infinity, bx = cx, by = cy;
+    const x0 = Math.max(0, Math.round(cx - half - R)), x1 = Math.min(bar.W - size, Math.round(cx - half + R));
+    const y0 = Math.max(0, Math.round(cy - half - R)), y1 = Math.min(bar.H - size, Math.round(cy - half + R));
+    for (let y = y0; y <= y1; y += coarse) for (let x = x0; x <= x1; x += coarse) {
+      const v2 = ssdAt(frame, bar.W, tpl, size, x, y);
+      if (v2 < best) { best = v2; bx = x + half; by = y + half; }
+    }
+    for (let y = Math.max(y0, by - half - 3); y <= Math.min(y1, by - half + 3); y++)
+      for (let x = Math.max(x0, bx - half - 3); x <= Math.min(x1, bx - half + 3); x++) {
+        const v2 = ssdAt(frame, bar.W, tpl, size, x, y);
+        if (v2 < best) { best = v2; bx = x + half; by = y + half; }
+      }
+    return { q: best / (size * size * 64), x: bx, y: by };
+  }
   function updateBarTrack(video) {
     const bar = barRef.current, tc = trackCanvasRef.current;
     if (!bar || bar.calStep !== 2 || !tc) return;
     const tctx = tc.getContext("2d", { willReadFrequently: true });
     tctx.drawImage(video, 0, 0, bar.W, bar.H);
     const frame = grayFrame(tctx, bar.W, bar.H);
-    const size = bar.tplSize, half = size >> 1;
+    const nowT = performance.now();
+    // search where the plate is GOING, not where it was — key for the fast pull
+    const dt = bar.lastT ? Math.min(0.06, (nowT - bar.lastT) / 1000) : 0;
+    const cx = Math.max(0, Math.min(bar.W, bar.pos.x + (bar.vx || 0) * dt));
+    const cy = Math.max(0, Math.min(bar.H, bar.pos.y - (bar.vy || 0) * dt));
     const R = bar.lost ? Math.round(bar.radiusPx * 3) : Math.max(20, Math.round(bar.radiusPx * 1.3));
-    let best = Infinity, bx = bar.pos.x, by = bar.pos.y;
-    const x0 = Math.max(0, Math.round(bar.pos.x - half - R)), x1 = Math.min(bar.W - size, Math.round(bar.pos.x - half + R));
-    const y0 = Math.max(0, Math.round(bar.pos.y - half - R)), y1 = Math.min(bar.H - size, Math.round(bar.pos.y - half + R));
-    for (let y = y0; y <= y1; y += 3) for (let x = x0; x <= x1; x += 3) {
-      const v2 = ssdAt(frame, bar.W, bar.tpl, size, x, y);
-      if (v2 < best) { best = v2; bx = x + half; by = y + half; }
+    let m = searchPatch(frame, bar, bar.tpl, cx, cy, R, 3);
+    if (m.q > 55 && bar.tpl0) {
+      // adaptive template unsure — fall back to the pristine one, wider net
+      const m0 = searchPatch(frame, bar, bar.tpl0, cx, cy, Math.round(R * 1.8), 4);
+      if (m0.q < 70) { m = m0; bar.tpl.set(bar.tpl0); }
     }
-    for (let y = Math.max(y0, by - half - 3); y <= Math.min(y1, by - half + 3); y++)
-      for (let x = Math.max(x0, bx - half - 3); x <= Math.min(x1, bx - half + 3); x++) {
-        const v2 = ssdAt(frame, bar.W, bar.tpl, size, x, y);
-        if (v2 < best) { best = v2; bx = x + half; by = y + half; }
+    let bx = m.x, by = m.y;
+    const quality = m.q;
+    if (quality > 55) {
+      // coast on predicted motion through a few blurry frames before giving up
+      if (bar.coast < 6 && dt > 0) {
+        bar.coast++;
+        bx = cx; by = cy;
+        bar.pos = { x: bx, y: by };
+        if (bar.smooth) { bar.smooth.x = bar.smooth.x * 0.6 + bx * 0.4; bar.smooth.y = bar.smooth.y * 0.6 + by * 0.4; }
+        if (liveRef.current && bar.smooth && bar.path.length < 6000)
+          bar.path.push({ x: bar.smooth.x / bar.W, y: bar.smooth.y / bar.H, t: nowT });
+        return;
       }
-    const quality = best / (size * size * 64); // rough per-pixel error
-    if (quality > 45) { if (++bar.badFrames > 20) bar.lost = true; }
+      if (++bar.badFrames > 20) bar.lost = true;
+    }
     else {
-      bar.badFrames = 0; bar.lost = false;
-      const now = performance.now();
+      bar.badFrames = 0; bar.lost = false; bar.coast = 0;
+      const now = nowT;
       bar.pos = { x: bx, y: by };                    // raw match: search + template anchor
       if (!bar.smooth) bar.smooth = { x: bx, y: by };
-      bar.smooth.x = bar.smooth.x * 0.55 + bx * 0.45; // smoothed: display, path, physics
-      bar.smooth.y = bar.smooth.y * 0.55 + by * 0.45;
+      bar.smooth.x = bar.smooth.x * 0.6 + bx * 0.4;  // smoothed: display, path, physics
+      bar.smooth.y = bar.smooth.y * 0.6 + by * 0.4;
       if (bar.lastY != null && now > bar.lastT) {
-        const inst = ((bar.lastY - bar.smooth.y) / ((now - bar.lastT) / 1000)); // px/s upward
-        bar.vy = bar.vy * 0.6 + inst * 0.4;
+        const d = (now - bar.lastT) / 1000;
+        bar.vy = bar.vy * 0.6 + ((bar.lastY - bar.smooth.y) / d) * 0.4; // px/s upward
+        bar.vx = (bar.vx || 0) * 0.6 + ((bar.smooth.x - (bar.lastX ?? bar.smooth.x)) / d) * 0.4;
       }
-      bar.lastY = bar.smooth.y; bar.lastT = now;
+      bar.lastY = bar.smooth.y; bar.lastX = bar.smooth.x; bar.lastT = now;
       // slow template refresh handles lighting shifts without drifting
       const fresh = grabGray(tctx, bx, by, size);
       for (let i = 0; i < bar.tpl.length; i++) bar.tpl[i] = bar.tpl[i] * 0.97 + fresh[i] * 0.03;
@@ -936,8 +966,10 @@ function LiftCoach({ lift }) {
     const tctx = tc.getContext("2d", { willReadFrequently: true });
     tctx.drawImage(videoRef.current, 0, 0, bar.W, bar.H);
     bar.tpl = grabGray(tctx, c.x, c.y, bar.tplSize);
+    bar.tpl0 = new Float32Array(bar.tpl);           // pristine backup for recovery
     bar.pos = { ...c }; bar.smooth = { ...c };
-    bar.lastY = null; bar.vy = 0; bar.lost = false; bar.badFrames = 0; bar.path = [];
+    bar.lastY = null; bar.lastX = null; bar.vy = 0; bar.vx = 0; bar.coast = 0;
+    bar.lost = false; bar.badFrames = 0; bar.path = [];
     bar.calStep = 2; setCalStep(2);
     say("Bar locked.", { force: true });
   }
@@ -948,17 +980,21 @@ function LiftCoach({ lift }) {
     const sx = w / bar.W, sy = h / bar.H;
     const trail = bar.path.slice(-140);
     if (trail.length > 2) {
-      // quadratic curves through midpoints — no dot-to-dot jaggies
-      ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      // quadratic curves through midpoints, drawn twice: soft glow + bright core
+      const trace = () => {
+        ctx.beginPath();
+        ctx.moveTo(trail[0].x * w, trail[0].y * h);
+        for (let i = 1; i < trail.length - 1; i++) {
+          const mx = (trail[i].x + trail[i + 1].x) / 2 * w;
+          const my = (trail[i].y + trail[i + 1].y) / 2 * h;
+          ctx.quadraticCurveTo(trail[i].x * w, trail[i].y * h, mx, my);
+        }
+        ctx.stroke();
+      };
+      const lw = Math.max(6, w * 0.011);
       ctx.lineJoin = "round"; ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(trail[0].x * w, trail[0].y * h);
-      for (let i = 1; i < trail.length - 1; i++) {
-        const mx = (trail[i].x + trail[i + 1].x) / 2 * w;
-        const my = (trail[i].y + trail[i + 1].y) / 2 * h;
-        ctx.quadraticCurveTo(trail[i].x * w, trail[i].y * h, mx, my);
-      }
-      ctx.stroke();
+      ctx.lineWidth = lw * 2.2; ctx.strokeStyle = "rgba(61,214,196,0.3)"; trace();
+      ctx.lineWidth = lw; ctx.strokeStyle = "rgba(255,255,255,0.92)"; trace();
     }
     ctx.lineWidth = 3;
     ctx.strokeStyle = bar.lost ? "rgba(229,96,77,0.95)" : "rgba(61,214,196,0.95)";
@@ -1043,23 +1079,14 @@ function LiftCoach({ lift }) {
     /* arming */
     if (liveRef.current && !armedRef.current) {
       setPhaseLabel("framing…");
-      let waitMsg = issue;
-      let ready = !issue && !!pts;
-      if (ready && cfg.barTracked) {
-        const bar = barRef.current;
-        if (!bar || bar.calStep !== 2 || bar.lost) { ready = false; waitMsg = "I lost the plate — cancel and re-tap it."; }
-        else if (!wristNearBar(pts, bar)) { ready = false; waitMsg = "Grip the bar when you're ready."; }
-      }
+      const waitMsg = issue;
+      const ready = !issue && !!pts;
       if (waitMsg) setHint(waitMsg);
       if (ready) {
         t.goodStreak++;
         if (t.goodStreak >= ARM_FRAMES) {
           armedRef.current = true; setArmed(true);
           resetTracking();
-          if (cfg.barTracked) {
-            const bar = barRef.current;
-            trk.current.floorY = (bar.smooth || bar.pos).y / bar.H; // bar-on-floor baseline
-          }
           lockRef.current = { pos: poseCenter(lms), miss: 0 };
           say("Body in frame. Please begin.", { force: true });
         }
@@ -1126,18 +1153,54 @@ function LiftCoach({ lift }) {
     }
   }
 
+  /* Bar-tracked lifts: arming and rep detection come from the BAR ALONE.
+     After Start set, the loaded bar sitting still for ~1.3s arms the set.
+     Pose enriches metrics when trustworthy and is ignored when not. */
+  function barLoopTick(lms) {
+    const t = trk.current, bar = barRef.current;
+    if (!bar || bar.calStep !== 2) return;
+    const pts = lms ? cfg.pick(lms) : null;
+    if (bar.lost) {
+      setHint("Lost the plate — it re-locks when it's back in view, or tap Adjust bar.");
+      if (liveRef.current && !armedRef.current) t.goodStreak = 0;
+      return;
+    }
+    if (liveRef.current && !armedRef.current) {
+      setPhaseLabel("locking…");
+      const speed = Math.abs(bar.vy * bar.scale);
+      if (speed < 0.08) { // loaded bar resting on the floor
+        t.goodStreak++;
+        if (t.goodStreak >= ARM_FRAMES) {
+          armedRef.current = true; setArmed(true);
+          resetTracking();
+          trk.current.floorY = (bar.smooth || bar.pos).y / bar.H;
+          if (lms) lockRef.current = { pos: poseCenter(lms), miss: 0 };
+          setHint("");
+          say("Tracking the bar. Begin when ready.", { force: true });
+        }
+      } else t.goodStreak = 0;
+      return;
+    }
+    if (!liveRef.current) { setPhaseLabel("ready"); setHint(""); return; }
+    setHint("");
+    analyzeClean(pts, t);
+  }
+
   /* power clean: bar height/velocity segments the lift; pose is sampled at
      checkpoints (start position at liftoff, knee angle for the recovery) */
   function analyzeClean(pts, t) {
     const bar = barRef.current;
-    if (!bar || bar.calStep !== 2) return;
-    if (bar.lost) { setHint("Lost the plate — searching…"); return; }
+    if (!bar || bar.calStep !== 2 || bar.lost) return;
     const bp = bar.smooth || bar.pos;
     const bn = { x: bp.x / bar.W, y: bp.y / bar.H };
     const vUp = bar.vy * bar.scale;                 // m/s, + = up
     const mPerNX = bar.W * bar.scale;               // meters per normalized x-unit
-    const rawKnee = angleDeg(pts.hip, pts.knee, pts.ankle);
-    t.kEMA = t.kEMA == null ? rawKnee : t.kEMA * 0.7 + rawKnee * 0.3;
+    if (pts) {
+      const rawKnee = angleDeg(pts.hip, pts.knee, pts.ankle);
+      t.kEMA = t.kEMA == null ? rawKnee : t.kEMA * 0.7 + rawKnee * 0.3;
+      t.lastPoseT = performance.now();
+    }
+    const poseFresh = pts && performance.now() - (t.lastPoseT || 0) < 400;
     if (t.floorY == null) t.floorY = bn.y;
 
     switch (t.phase) {
@@ -1148,8 +1211,8 @@ function LiftCoach({ lift }) {
           t.repStart = performance.now();
           t.peakV = vUp; t.minBarY = bn.y; t.stillFrames = 0;
           t.pathStart = Math.max(0, bar.path.length - 3);
-          t.startAnkleX = pts.ankle.x; t.startBarX = bn.x;
-          t.hipRatio = pts.shOk ? (pts.hip.y - pts.sh.y) / Math.max(0.001, pts.knee.y - pts.sh.y) : null;
+          t.startAnkleX = pts ? pts.ankle.x : null; t.startBarX = bn.x;
+          t.hipRatio = pts && pts.shOk ? (pts.hip.y - pts.sh.y) / Math.max(0.001, pts.knee.y - pts.sh.y) : null;
           t.maxLoop = 0;
         }
         break;
@@ -1157,22 +1220,23 @@ function LiftCoach({ lift }) {
         setPhaseLabel("pull");
         t.peakV = Math.max(t.peakV, vUp);
         t.minBarY = Math.min(t.minBarY, bn.y);
-        t.maxLoop = Math.max(t.maxLoop, Math.abs(bn.x - pts.hip.x));
+        if (pts) t.maxLoop = Math.max(t.maxLoop, Math.abs(bn.x - pts.hip.x));
         if (bn.y < t.floorY - 0.15 && Math.abs(vUp) < 0.2) {
-          if (++t.stillFrames >= 7) { t.phase = "CAUGHT"; t.catchAnkleX = pts.ankle.x; }
+          if (++t.stillFrames >= 7) { t.phase = "CAUGHT"; t.caughtAt = performance.now(); t.catchAnkleX = pts ? pts.ankle.x : null; }
         } else t.stillFrames = 0;
         if (bn.y > t.floorY - 0.05 && performance.now() - t.repStart > 500) {
-          countClean(t, bar, mPerNX, pts, false);   // came back down — no catch
+          countClean(t, bar, mPerNX, false);        // came back down — no catch
           t.phase = "STANDING";
         }
         break;
       case "CAUGHT":
         setPhaseLabel("catch");
-        if (t.kEMA >= 150) {                        // stood the catch up
-          countClean(t, bar, mPerNX, pts, true);
+        // stood up (pose) — or, with no usable pose, held the rack ~1s
+        if ((poseFresh && t.kEMA >= 150) || performance.now() - t.caughtAt > 1000) {
+          countClean(t, bar, mPerNX, true);
           t.phase = "RACKED";
         } else if (bn.y > t.floorY - 0.05) {        // dropped it from the catch
-          countClean(t, bar, mPerNX, pts, false);
+          countClean(t, bar, mPerNX, false);
           t.phase = "STANDING";
         }
         break;
@@ -1182,7 +1246,7 @@ function LiftCoach({ lift }) {
         break;
     }
   }
-  function countClean(t, bar, mPerNX, pts, caught) {
+  function countClean(t, bar, mPerNX, caught) {
     const raw = bar.path.slice(t.pathStart);
     const step = Math.max(1, Math.ceil(raw.length / 60));
     const path = raw.filter((_, i) => i % step === 0).map((p) => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3) }));
@@ -1191,7 +1255,7 @@ function LiftCoach({ lift }) {
       peakV: +t.peakV.toFixed(2),
       pullMs: Math.round(performance.now() - t.repStart),
       hipRatio: t.hipRatio == null ? null : +t.hipRatio.toFixed(2),
-      jumpM: +(((t.catchAnkleX ?? pts.ankle.x) - t.startAnkleX) * mPerNX).toFixed(3),
+      jumpM: t.catchAnkleX != null && t.startAnkleX != null ? +((t.catchAnkleX - t.startAnkleX) * mPerNX).toFixed(3) : 0,
       loopM: +(t.maxLoop * mPerNX).toFixed(3),
       path,
     };
@@ -1590,7 +1654,7 @@ function BarPathCard({ reps }) {
           }
           return (
             <g key={i}>
-              <path d={d} fill="none" stroke={col} strokeWidth="2" opacity={op} strokeLinejoin="round" strokeLinecap="round" />
+              <path d={d} fill="none" stroke={col} strokeWidth="3" opacity={op} strokeLinejoin="round" strokeLinecap="round" />
               <circle cx={P[0][0]} cy={P[0][1]} r="3" fill={col} opacity={op} />
             </g>
           );
