@@ -991,7 +991,7 @@ function LiftCoach({ lift }) {
         }
         ctx.stroke();
       };
-      const lw = Math.max(6, w * 0.011);
+      const lw = Math.max(10, w * 0.022);
       ctx.lineJoin = "round"; ctx.lineCap = "round";
       ctx.lineWidth = lw * 2.2; ctx.strokeStyle = "rgba(61,214,196,0.3)"; trace();
       ctx.lineWidth = lw; ctx.strokeStyle = "rgba(255,255,255,0.92)"; trace();
@@ -1167,18 +1167,29 @@ function LiftCoach({ lift }) {
     }
     if (liveRef.current && !armedRef.current) {
       setPhaseLabel("locking…");
-      const speed = Math.abs(bar.vy * bar.scale);
-      if (speed < 0.08) { // loaded bar resting on the floor
-        t.goodStreak++;
-        if (t.goodStreak >= ARM_FRAMES) {
-          armedRef.current = true; setArmed(true);
-          resetTracking();
-          trk.current.floorY = (bar.smooth || bar.pos).y / bar.H;
-          if (lms) lockRef.current = { pos: poseCenter(lms), miss: 0 };
-          setHint("");
-          say("Tracking the bar. Begin when ready.", { force: true });
-        }
-      } else t.goodStreak = 0;
+      // Stillness = position range over ~1.2s, relative to plate size.
+      // Scale-invariant and immune to per-pixel tracker jitter (which read
+      // as huge phantom m/s when the plate was small in frame).
+      const bp = bar.smooth || bar.pos;
+      const now = performance.now();
+      bar.stillBuf = bar.stillBuf || [];
+      bar.stillBuf.push({ y: bp.y, t: now });
+      while (bar.stillBuf.length && now - bar.stillBuf[0].t > 1300) bar.stillBuf.shift();
+      const ys = bar.stillBuf.map((p) => p.y);
+      const yMax = Math.max(...ys);
+      const still = now - bar.stillBuf[0].t >= 1050 && (yMax - Math.min(...ys)) < Math.max(4, bar.radiusPx * 0.35);
+      const risenM = (yMax - bp.y) * bar.scale; // upward travel within the window
+      if (still || risenM > 0.3) {
+        // still bar = normal arm; clear upward travel = the set already
+        // started, arm immediately — bar motion can never be gated out
+        armedRef.current = true; setArmed(true);
+        resetTracking();
+        trk.current.floorY = (still ? bp.y : yMax) / bar.H;
+        if (lms) lockRef.current = { pos: poseCenter(lms), miss: 0 };
+        bar.stillBuf = [];
+        setHint("");
+        say("Tracking the bar. Begin when ready.", { force: true });
+      } else setHint("Hold the bar still for a second to lock on…");
       return;
     }
     if (!liveRef.current) { setPhaseLabel("ready"); setHint(""); return; }
@@ -1202,11 +1213,13 @@ function LiftCoach({ lift }) {
     }
     const poseFresh = pts && performance.now() - (t.lastPoseT || 0) < 400;
     if (t.floorY == null) t.floorY = bn.y;
+    const hM = (t.floorY - bn.y) * bar.H * bar.scale; // bar height above floor, meters
+    const vNoise = bar.scale * 12;                     // ~12 px/s tracker noise, in m/s
 
     switch (t.phase) {
       case "STANDING": // reused as FLOOR/ready
         setPhaseLabel("set");
-        if (bn.y < t.floorY - 0.04 && vUp > 0.25) {
+        if (hM > 0.09 && vUp > Math.max(0.15, vNoise)) {
           t.phase = "PULLING";
           t.repStart = performance.now();
           t.peakV = vUp; t.minBarY = bn.y; t.stillFrames = 0;
@@ -1221,10 +1234,10 @@ function LiftCoach({ lift }) {
         t.peakV = Math.max(t.peakV, vUp);
         t.minBarY = Math.min(t.minBarY, bn.y);
         if (pts) t.maxLoop = Math.max(t.maxLoop, Math.abs(bn.x - pts.hip.x));
-        if (bn.y < t.floorY - 0.15 && Math.abs(vUp) < 0.2) {
+        if (hM > 0.45 && Math.abs(vUp) < Math.max(0.25, vNoise)) {
           if (++t.stillFrames >= 7) { t.phase = "CAUGHT"; t.caughtAt = performance.now(); t.catchAnkleX = pts ? pts.ankle.x : null; }
         } else t.stillFrames = 0;
-        if (bn.y > t.floorY - 0.05 && performance.now() - t.repStart > 500) {
+        if (hM < 0.12 && performance.now() - t.repStart > 500) {
           countClean(t, bar, mPerNX, false);        // came back down — no catch
           t.phase = "STANDING";
         }
@@ -1235,14 +1248,14 @@ function LiftCoach({ lift }) {
         if ((poseFresh && t.kEMA >= 150) || performance.now() - t.caughtAt > 1000) {
           countClean(t, bar, mPerNX, true);
           t.phase = "RACKED";
-        } else if (bn.y > t.floorY - 0.05) {        // dropped it from the catch
+        } else if (hM < 0.12) {                     // dropped it from the catch
           countClean(t, bar, mPerNX, false);
           t.phase = "STANDING";
         }
         break;
       case "RACKED":
         setPhaseLabel("racked");
-        if (bn.y > t.floorY - 0.05) t.phase = "STANDING"; // bar back on the floor
+        if (hM < 0.12) t.phase = "STANDING"; // bar back on the floor
         break;
     }
   }
