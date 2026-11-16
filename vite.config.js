@@ -17,8 +17,8 @@ export default defineConfig({
         name: "FitCut",
         short_name: "FitCut",
         description: "Personal cut/bulk calorie & macro tracker",
-        theme_color: "#10151B",
-        background_color: "#10151B",
+        theme_color: "#0A0E13",
+        background_color: "#0A0E13",
         display: "standalone",
         start_url: "/",
         icons: [

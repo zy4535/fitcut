@@ -39,7 +39,7 @@ Don't run it yet — it needs Supabase keys first (Step 3).
 ## Step 2 — Create your Supabase project + database
 
 1. Go to https://supabase.com → **New project**. Pick a name and a database password (save it somewhere). Wait ~2 minutes for it to provision.
-2. In the project, open **SQL Editor → New query**. Open the `schema.sql` file from this project, paste the whole thing in, and click **Run**. This creates the four tables (`profiles`, `weigh_ins`, `food_log`, `cardio_log`) and turns on Row-Level Security so each user only sees their own rows.
+2. In the project, open **SQL Editor → New query**. Open the `schema.sql` file from this project, paste the whole thing in, and click **Run**. This creates the tables (`profiles`, `weigh_ins`, `food_log`, `cardio_log`, `goal_sessions`) and turns on Row-Level Security so each user only sees their own rows.
 3. Open **Authentication → Providers** and make sure **Email** is enabled (it is by default).
    - For easy testing, you can turn **off** "Confirm email" under Authentication → Providers → Email, so new accounts work instantly without an email round-trip. Turn it back on later if you want.
 
@@ -119,6 +119,7 @@ You don't do anything special. Each person who opens the URL signs up with their
 
 ```
 schema.sql                 SQL to run in Supabase (tables + RLS)
+migration_*.sql            one-off SQL for projects created before a feature was added
 .env.example               template for your Supabase keys
 vite.config.js             Vite + PWA (manifest, service worker)
 index.html
@@ -135,11 +136,22 @@ src/
     Cardio.jsx             treadmill (ACSM) + other cardio
     Weight.jsx             weigh-in + trend chart
     Setup.jsx              goal: cut/bulk, stats, target date
-    ui.jsx                 shared styled components + theme
+    ui.jsx                 shared styled components + theme (colours, fonts, buttons)
+  index.css                background glow, tab bar, animations
   lib/
     calc.js                BMR/TDEE, targets, ACSM, MET
+    sessions.js            goal sessions: start a new one, summaries, per-session export
     foods.js               Open Food Facts search + seed fallback
     db.js                  all Supabase reads/writes
+    i18n.js                t("key") translation lookup, date formats
+    units.js               lb/kg, in/cm, mph/km/h conversion for display
+    prefsStore.js          current language + units (saved on the device)
+    prefs.js               syncs that choice to the signed-in account
+    display.js             shows stored log text in the reader's language/units
+  locales/
+    en.js                  every piece of English text, by key
+    zh.js                  Simplified Chinese (same keys)
+    legal.js               Privacy Policy + Terms text, both languages
 ```
 
 ---
@@ -162,3 +174,36 @@ Before sharing FitCut beyond friends:
 4. **Supabase auth hardening** — in Supabase → Authentication, turn on email confirmation and set a strong minimum password length.
 5. **Custom domain (optional)** — add one in Vercel → Domains; update Supabase Auth → URL configuration to match.
 6. **Photo estimates** — remember free-tier Gemini may use submitted photos to improve Google's services; a paid key opts out. The privacy policy already discloses this.
+
+## Language and units
+
+Both switches are at the top of the **Goal** tab; the language switch is also on the sign-in screen.
+
+- **Language** — English or Simplified Chinese. All app text lives in `src/locales/en.js` and `src/locales/zh.js` under matching keys; components call `t("some.key")`. To reword something, edit the string in both files. The Privacy Policy and Terms are in `src/locales/legal.js`; the Chinese version is a convenience translation and states that the English text governs.
+- **Units** — Imperial (lb, in, mph) or Metric (kg, cm, km/h).
+- **Nothing in the database changes.** Weights are always stored in pounds, heights in inches, treadmill speeds in mph, exactly as before. `src/lib/units.js` converts only when showing a value or reading one the user typed, so switching back and forth never alters saved data. The JSON export is in those stored units too.
+- **Where the choice is saved** — on the device (`localStorage`) and on the user's Supabase account (auth user metadata: `language`, `units`), so it follows them to other devices. There is no table or migration for this.
+- **First visit** — language follows the device (Chinese device → Chinese, otherwise English). Units follow the device region (US → imperial, elsewhere → metric). After that, whatever the user picks wins.
+- **Not translated** — food names from USDA / Open Food Facts are English data, and food search works best with English terms. Text the user typed (custom names) is shown as typed.
+- **Lift coach voice** — spoken cues use the phone's built-in voice for the chosen language. If the phone has no Chinese voice installed, cues may be silent or read oddly.
+
+Adding a third language: copy `en.js` to `src/locales/<code>.js` and translate the values, add a block to `legal.js`, then register the code in `src/lib/i18n.js` (`DICT`, `LANG_OPTIONS`) and `src/lib/prefsStore.js` (`LANGS`).
+
+## Goal sessions
+
+A goal session is one stretch of working toward one goal: a start date and start weight, a goal weight and date, and (once it is over) an end date and end weight.
+
+- **What you see** — the Weight tab, the "Saved goal" card and the Today progress track show the current session only, so "Start" is the weight you began this goal at, not the first weight you ever logged.
+- **Starting a new one** — on the Goal tab, change the mode, goal weight or target date and tap Save. FitCut asks whether to start a new session or keep the current one and just update the goal (use that for fixing a typo). There is also a **Start a new session with this goal** button. You pick the start date; if you weighed in that day, that weigh-in is the start weight, otherwise the "current weight" in the form is used and logged as a weigh-in.
+- **Nothing is deleted.** Weigh-ins, food and cardio stay in their tables. A session only owns a date range; the old session is closed the day before the new one starts.
+- **Export** — the Goal tab lists every session with an Export button. Each file (`fitcut-session-<start>_to_<end>.json`) holds that session's goal, weigh-ins, food and cardio. "Export my data" still gives everything, now including the session list.
+- **Database** — one table, `goal_sessions`, protected by the same row-level security as the others. New projects get it from `schema.sql`. For an existing project, run `migration_add_goal_sessions.sql` once in Supabase → SQL Editor. It is safe to run twice.
+- **Before the migration is run** the app works as it did before and the Goal tab shows a note saying sessions are not set up. On the first load after the migration, all existing history becomes one session in progress.
+- **Code** — the rules live in `src/lib/sessions.js` (no database calls, easy to test); reads and writes are in `src/lib/db.js`; `Tracker.jsx` ties them together.
+
+## Look and feel
+
+- **Colours, fonts and shared pieces** — `src/components/ui.jsx`. `C` is the palette, `GRAD` the teal-to-mint gradient on primary buttons, and `Card`, `Stat`, `Toggle` and friends are the building blocks every screen uses. Change a colour there and it changes everywhere.
+- **Background, tab bar and motion** — `src/index.css`. The soft glow behind the app follows the mode: teal for a cut, amber for a bulk (`html[data-mode]`, set in `Tracker.jsx`).
+- **Fonts** — Space Grotesk for the wordmark and headings, Barlow Condensed for big numbers, Barlow Semi Condensed for small data. They load from Google Fonts in `index.html`; if that fails the app falls back to system fonts.
+- **Motion** — the Today dial fills, numbers count up and the weight line draws in once per visit. People who turn on "reduce motion" on their phone get the finished state with no animation.

@@ -15,24 +15,26 @@ const PROMPT =
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "method" });
-  const { image, media_type } = req.body || {};
+  const { image, media_type, lang } = req.body || {};
   if (!image) return res.status(400).json({ error: "no_image" });
   const mt = media_type || "image/jpeg";
+  // The app's language: only the two text fields change; numbers and JSON keys stay the same.
+  const prompt = lang === "zh" ? PROMPT + ' Write the "name" and "note" values in Simplified Chinese.' : PROMPT;
   try {
-    if (process.env.GEMINI_API_KEY) return res.status(200).json(await viaGemini(image, mt));
-    if (process.env.ANTHROPIC_API_KEY) return res.status(200).json(await viaAnthropic(image, mt));
+    if (process.env.GEMINI_API_KEY) return res.status(200).json(await viaGemini(image, mt, prompt));
+    if (process.env.ANTHROPIC_API_KEY) return res.status(200).json(await viaAnthropic(image, mt, prompt));
     return res.status(503).json({ error: "not_configured" });
   } catch (e) {
     return res.status(500).json({ error: "estimate_failed", detail: String(e.message || e) });
   }
 }
 
-async function viaGemini(image, mt) {
+async function viaGemini(image, mt, prompt) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${process.env.GEMINI_API_KEY}`;
   const r = await fetch(url, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      contents: [{ parts: [{ inline_data: { mime_type: mt, data: image } }, { text: PROMPT }] }],
+      contents: [{ parts: [{ inline_data: { mime_type: mt, data: image } }, { text: prompt }] }],
       generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
     }),
   });
@@ -43,7 +45,7 @@ async function viaGemini(image, mt) {
   return JSON.parse(text.replace(/```json|```/g, "").trim());
 }
 
-async function viaAnthropic(image, mt) {
+async function viaAnthropic(image, mt, prompt) {
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
@@ -51,7 +53,7 @@ async function viaAnthropic(image, mt) {
       model: ANTHROPIC_MODEL, max_tokens: 400,
       messages: [{ role: "user", content: [
         { type: "image", source: { type: "base64", media_type: mt, data: image } },
-        { type: "text", text: PROMPT },
+        { type: "text", text: prompt },
       ] }],
     }),
   });

@@ -67,3 +67,31 @@ create policy "own cardio_log" on public.cardio_log for all using (auth.uid() = 
 create index if not exists food_log_user_date   on public.food_log   (user_id, date);
 create index if not exists cardio_log_user_date on public.cardio_log (user_id, date);
 create index if not exists weigh_ins_user_date  on public.weigh_ins  (user_id, date);
+
+-- ── Goal sessions (same as migration_add_goal_sessions.sql) ──
+
+create table if not exists public.goal_sessions (
+  id           uuid primary key default gen_random_uuid(),
+  user_id      uuid not null references auth.users on delete cascade,
+  mode         text not null default 'cut',
+  start_date   date not null,
+  start_weight numeric not null,
+  goal_weight  numeric,
+  goal_date    date,
+  end_date     date,            -- empty while the session is in progress
+  end_weight   numeric,
+  created_at   timestamptz default now()
+);
+
+alter table public.goal_sessions enable row level security;
+
+drop policy if exists "own goal_sessions" on public.goal_sessions;
+create policy "own goal_sessions" on public.goal_sessions
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- Signed-in users may use the table (row-level security still limits them to their own rows).
+grant select, insert, update, delete on public.goal_sessions to authenticated;
+
+create index if not exists goal_sessions_user_start on public.goal_sessions (user_id, start_date);
+-- At most one session in progress per person.
+create unique index if not exists goal_sessions_one_active on public.goal_sessions (user_id) where end_date is null;

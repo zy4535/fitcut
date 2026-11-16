@@ -3,6 +3,8 @@ import { X, Plus, Search, Camera, Zap, Image as ImageIcon, RotateCcw, Star } fro
 import { C, FONT_DISPLAY, FONT_MONO, Card, Stat, Mini, Toggle, input, btnPrimary, btnGhost, foodRow, iconBtn } from "./ui.jsx";
 import { round, r1, todayStr } from "../lib/calc.js";
 import { searchFoods, lookupBarcode, usdaPortions, gramsToServing, commonPortions } from "../lib/foods.js";
+import { t } from "../lib/i18n.js";
+import { showUnit, showFoodName } from "../lib/display.js";
 import Scanner from "./Scanner.jsx";
 import PhotoEstimate from "./PhotoEstimate.jsx";
 
@@ -38,6 +40,7 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
   const fiber = todayFood.reduce((s, x) => s + (x.fib || 0) * x.qty, 0);
   const left = targets ? targets.budget + round(burned) - round(eaten) : null;
   const bulk = targets?.mode === "bulk";
+  const kcalU = t("u.kcal");
 
   // central add: stamps date + meal, tracks last add for one-tap undo
   const log = async (entry) => {
@@ -97,10 +100,10 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
   };
 
   const onBarcode = async (code) => {
-    setScanning(false); setScanMsg("Looking up barcode…");
+    setScanning(false); setScanMsg(t("food.lookingUp"));
     const item = await lookupBarcode(code);
     if (item) { setQ(item.per100.name); setResults([item]); pick(item); setScanMsg(null); }
-    else setScanMsg(`No product found for barcode ${code}. Try typing its name, or add it as a custom food.`);
+    else setScanMsg(t("food.noBarcode", { code }));
   };
 
   const meals = todayFood.filter((x) => x.meal === "meal");
@@ -113,32 +116,32 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
 
       <Card>
         <div style={{ display: "flex", gap: 10 }}>
-          <Stat label="Eaten" value={round(eaten)} unit="kcal" />
-          <Stat label={bulk ? "To go" : "Left"} value={left != null ? round(left) : "—"} unit="kcal" accent={left == null ? C.text : left < 0 ? (bulk ? C.warn : C.over) : C.good} />
+          <Stat label={t("stat.eaten")} value={round(eaten)} unit={kcalU} />
+          <Stat label={bulk ? t("food.toGo") : t("food.left")} value={left != null ? round(left) : "—"} unit={kcalU} accent={left == null ? C.text : left < 0 ? (bulk ? C.warn : C.over) : C.good} />
         </div>
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <Mini label="Protein" value={round(protein)} target={targets?.proteinTarget} color={C.protein} />
-          <Mini label="Carbs" value={round(carbs)} color={C.warn} />
-          <Mini label="Fiber" value={round(fiber)} color={C.good} />
+          <Mini label={t("macro.protein")} value={round(protein)} target={targets?.proteinTarget} color={C.protein} />
+          <Mini label={t("macro.carbs")} value={round(carbs)} color={C.warn} />
+          <Mini label={t("macro.fiber")} value={round(fiber)} color={C.good} />
         </div>
       </Card>
 
-      <Toggle value={meal} onChange={setMeal} options={[["meal", "Full meal"], ["snack", "Snack"]]} />
+      <Toggle value={meal} onChange={setMeal} options={[["meal", t("food.meal")], ["snack", t("food.snack")]]} />
 
       {/* quick actions */}
       <div style={{ display: "flex", gap: 8 }}>
-        <button onClick={() => setPhoto(true)} style={actionBtn}><Camera size={16} /> Photo estimate</button>
-        <button onClick={() => setQuick((v) => !v)} style={actionBtn}><Zap size={16} /> Quick add</button>
+        <button onClick={() => setPhoto(true)} style={actionBtn}><Camera size={16} /> {t("food.photoBtn")}</button>
+        <button onClick={() => setQuick((v) => !v)} style={actionBtn}><Zap size={16} /> {t("food.quickBtn")}</button>
       </div>
 
       {quick && (
         <Card>
-          <input placeholder="Name (optional)" value={qa.name} onChange={(e) => setQa({ ...qa, name: e.target.value })} style={{ ...input, marginBottom: 8 }} />
+          <input placeholder={t("food.q.name")} value={qa.name} onChange={(e) => setQa({ ...qa, name: e.target.value })} style={{ ...input, marginBottom: 8 }} />
           <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-            <input type="number" inputMode="numeric" placeholder="Calories" value={qa.kcal} onChange={(e) => setQa({ ...qa, kcal: e.target.value })} style={input} />
-            <input type="number" inputMode="numeric" placeholder="Protein (g)" value={qa.p} onChange={(e) => setQa({ ...qa, p: e.target.value })} style={input} />
+            <input type="number" inputMode="numeric" placeholder={t("food.q.kcal")} value={qa.kcal} onChange={(e) => setQa({ ...qa, kcal: e.target.value })} style={input} />
+            <input type="number" inputMode="numeric" placeholder={t("food.q.protein")} value={qa.p} onChange={(e) => setQa({ ...qa, p: e.target.value })} style={input} />
           </div>
-          <button onClick={() => { if (!qa.kcal) return; log({ name: qa.name || "Quick add", unit: "entry", qty: 1, kcal: +qa.kcal, p: +qa.p || 0, c: 0, f: 0, fib: 0 }); setQa({ name: "", kcal: "", p: "" }); setQuick(false); }} style={btnPrimary}>Add</button>
+          <button onClick={() => { if (!qa.kcal) return; log({ name: qa.name || "Quick add", unit: "entry", qty: 1, kcal: +qa.kcal, p: +qa.p || 0, c: 0, f: 0, fib: 0 }); setQa({ name: "", kcal: "", p: "" }); setQuick(false); }} style={btnPrimary}>{t("common.add")}</button>
         </Card>
       )}
 
@@ -146,9 +149,9 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
       <div style={{ display: "flex", gap: 8 }}>
         <div style={{ position: "relative", flex: 1 }}>
           <Search size={15} color={C.faint} style={{ position: "absolute", left: 12, top: 13 }} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search any food or brand…" style={{ ...input, paddingLeft: 34 }} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("food.search")} style={{ ...input, paddingLeft: 34 }} />
         </div>
-        <button onClick={() => { setScanMsg(null); setScanning(true); }} aria-label="Scan barcode"
+        <button onClick={() => { setScanMsg(null); setScanning(true); }} aria-label={t("food.scanAria")}
           style={{ width: 46, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: C.panel2, border: `1px solid ${C.border}`, borderRadius: 10, color: C.teal, cursor: "pointer" }}>
           <ImageIcon size={18} />
         </button>
@@ -157,8 +160,8 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
 
       {lastAdded && (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderRadius: 10, background: "rgba(88,201,122,0.12)", border: "1px solid rgba(88,201,122,0.3)" }}>
-          <span style={{ fontSize: 12, color: C.good }}>Added {lastAdded.name}</span>
-          <button onClick={undo} style={{ display: "flex", alignItems: "center", gap: 5, background: "transparent", border: "none", color: C.teal, fontSize: 12, fontWeight: 600, cursor: "pointer" }}><RotateCcw size={13} /> Undo</button>
+          <span style={{ fontSize: 12, color: C.good }}>{t("food.added", { name: showFoodName(lastAdded.name) })}</span>
+          <button onClick={undo} style={{ display: "flex", alignItems: "center", gap: 5, background: "transparent", border: "none", color: C.teal, fontSize: 12, fontWeight: 600, cursor: "pointer" }}><RotateCcw size={13} /> {t("food.undo")}</button>
         </div>
       )}
 
@@ -166,13 +169,13 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
       {q.trim() === "" && recentFoods.length > 0 && (
         <Card pad={6}>
           <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 10px 8px", color: C.muted }}>
-            <Star size={13} /><span style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13 }}>Recent</span>
+            <Star size={13} /><span style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13 }}>{t("food.recent")}</span>
           </div>
           {recentFoods.map((rf, i) => (
             <button key={i} onClick={() => log({ name: rf.name, unit: rf.unit, qty: rf.qty, kcal: rf.kcal, p: rf.p, c: rf.c, f: rf.f, fib: rf.fib })} style={foodRow}>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 14, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rf.name}</div>
-                <div style={{ fontSize: 11, color: C.faint, fontFamily: FONT_MONO }}>{rf.qty === 1 ? rf.unit : `${rf.qty} × ${rf.unit}`} · {round(rf.kcal * rf.qty)} kcal</div>
+                <div style={{ fontSize: 14, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{showFoodName(rf.name)}</div>
+                <div style={{ fontSize: 12.5, color: C.faint, fontFamily: FONT_MONO }}>{rf.qty === 1 ? showUnit(rf.unit) : `${rf.qty} × ${showUnit(rf.unit)}`} · {round(rf.kcal * rf.qty)} {kcalU}</div>
               </div>
               <Plus size={16} color={C.teal} />
             </button>
@@ -183,8 +186,8 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
       {/* search results */}
       {q.trim() !== "" && (
         <Card pad={6}>
-          {searching && <div style={{ padding: 14, fontSize: 12, color: C.muted }}>Searching…</div>}
-          {!searching && results.length === 0 && <div style={{ padding: 14, fontSize: 12, color: C.muted }}>No matches — try a different term, Quick add, or a photo.</div>}
+          {searching && <div style={{ padding: 14, fontSize: 12, color: C.muted }}>{t("food.searching")}</div>}
+          {!searching && results.length === 0 && <div style={{ padding: 14, fontSize: 12, color: C.muted }}>{t("food.noMatch")}</div>}
           {!searching && results.map((item, i) => {
             const open = sel === item;
             return (
@@ -192,35 +195,35 @@ export default function Food({ todayFood, recentFoods = [], targets, burned, add
                 <button onClick={() => pick(item)} style={foodRow}>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 14, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.per100.name}</div>
-                    <div style={{ fontSize: 11, color: C.faint, fontFamily: FONT_MONO }}>{item.per100.kcal} kcal / 100 g · P{item.per100.p} C{item.per100.c} F{item.per100.f}</div>
+                    <div style={{ fontSize: 12.5, color: C.faint, fontFamily: FONT_MONO }}>{t("food.per100", { kcal: item.per100.kcal, p: item.per100.p, c: item.per100.c, f: item.per100.f })}</div>
                   </div>
                   <Plus size={16} color={C.teal} />
                 </button>
                 {open && (
                   <div style={{ padding: "4px 10px 12px" }}>
                     <div style={{ marginBottom: 8 }}>
-                      <span style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>Measure {loadingUnits && "· loading portions…"}</span>
+                      <span style={{ fontSize: 11, color: C.muted, display: "block", marginBottom: 4 }}>{t("food.measure")} {loadingUnits && t("food.loadingPortions")}</span>
                       <select value={unitId} onChange={(e) => { setUnitId(e.target.value); const u = units.find((x) => x.id === e.target.value); setAmount(u && u.kind === "grams" ? "100" : "1"); }} style={input}>
-                        {units.map((u) => <option key={u.id} value={u.id}>{u.kind === "grams" ? "Grams" : u.label}</option>)}
+                        {units.map((u) => <option key={u.id} value={u.id}>{u.kind === "grams" ? t("food.grams") : showUnit(u.label)}</option>)}
                       </select>
-                      {portionErr && <div style={{ fontSize: 10, color: C.warn, marginTop: 4, lineHeight: 1.4 }}>Couldn’t load portion sizes (USDA limit). Use grams for now, or add your own free USDA key for reliable portions.</div>}
+                      {portionErr && <div style={{ fontSize: 10, color: C.warn, marginTop: 4, lineHeight: 1.4 }}>{t("food.portionErr")}</div>}
                     </div>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       <input type="number" inputMode="decimal" value={amount} min="0" step={unit && unit.kind === "grams" ? "10" : "0.5"} onChange={(e) => setAmount(e.target.value)} style={{ ...input, width: 80, textAlign: "center" }} />
-                      <span style={{ fontSize: 12, color: C.muted, flex: 1 }}>{unit && unit.kind === "grams" ? "grams" : `× ${unit ? unit.label : ""}`} = <b style={{ color: C.text, fontFamily: FONT_MONO }}>{previewKcal(item)}</b> kcal</span>
-                      <button onClick={() => addFromEditor(item)} style={btnPrimary}>Add</button>
+                      <span style={{ fontSize: 12, color: C.muted, flex: 1 }}>{unit && unit.kind === "grams" ? t("food.gramsWord") : `× ${unit ? showUnit(unit.label) : ""}`} = <b style={{ color: C.text, fontFamily: FONT_MONO }}>{previewKcal(item)}</b> {kcalU}</span>
+                      <button onClick={() => addFromEditor(item)} style={btnPrimary}>{t("common.add")}</button>
                     </div>
                   </div>
                 )}
               </div>
             );
           })}
-          {!searching && results.length > 0 && <div style={{ padding: "6px 10px", fontSize: 10, color: C.faint }}>Tap a food, pick a measure, Add. Data: USDA FoodData Central.</div>}
+          {!searching && results.length > 0 && <div style={{ padding: "6px 10px", fontSize: 10, color: C.faint }}>{t("food.tip")}</div>}
         </Card>
       )}
 
-      <LogGroup title="Meals" items={meals} del={del} />
-      <LogGroup title="Snacks" items={snacks} del={del} />
+      <LogGroup title={t("food.meals")} items={meals} del={del} />
+      <LogGroup title={t("food.snacks")} items={snacks} del={del} />
     </div>
   );
 }
@@ -232,13 +235,13 @@ function LogGroup({ title, items, del }) {
     <Card>
       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
         <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13, color: C.muted }}>{title}</span>
-        <span style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>{round(total)} kcal</span>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>{round(total)} {t("u.kcal")}</span>
       </div>
       {items.map((x) => (
         <div key={x.id} style={{ display: "flex", alignItems: "center", padding: "6px 0", borderTop: `1px solid ${C.panel2}` }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.name}</div>
-            <div style={{ fontSize: 11, color: C.faint, fontFamily: FONT_MONO }}>{x.qty === 1 ? x.unit : `${x.qty} × ${x.unit}`}</div>
+            <div style={{ fontSize: 13, color: C.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{showFoodName(x.name)}</div>
+            <div style={{ fontSize: 12.5, color: C.faint, fontFamily: FONT_MONO }}>{x.qty === 1 ? showUnit(x.unit) : `${x.qty} × ${showUnit(x.unit)}`}</div>
           </div>
           <span style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text, marginRight: 10 }}>{round(x.kcal * x.qty)}</span>
           <button onClick={() => del(x.id)} style={iconBtn}><X size={14} /></button>

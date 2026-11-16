@@ -9,7 +9,9 @@
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff, Trash2 } from "lucide-react";
-import { C, FONT_DISPLAY, Card } from "./ui.jsx";
+import { C, FONT_DISPLAY, Card, rich, GRAD, ON_GRAD, SHADOW } from "./ui.jsx";
+import { t, speechLang, dateLocale } from "../lib/i18n.js";
+import { usePrefs } from "../lib/prefs.js";
 import Cardio from "./Cardio.jsx";
 
 /* ================================================================== */
@@ -18,24 +20,25 @@ import Cardio from "./Cardio.jsx";
 export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }) {
   const [mode, setMode] = useState(null);   // null | "cardio" | "strength"
   const [lift, setLift] = useState(null);   // null | "squat" | "deadlift" | "bench"
+  usePrefs();
 
   if (mode === "cardio")
     return (
-      <SubPage title="Cardio" onBack={() => setMode(null)}>
+      <SubPage title={t("ex.cardio")} onBack={() => setMode(null)}>
         <Cardio {...{ weightLb, todayCardio, addCardio, del: delCardio }} />
       </SubPage>
     );
 
   if (mode === "strength" && lift)
     return (
-      <SubPage title={`Strength · ${LIFTS[lift].label}`} onBack={() => setLift(null)}>
+      <SubPage title={t("ex.strengthLift", { lift: LIFTS[lift].label })} onBack={() => setLift(null)}>
         <LiftCoach key={lift} lift={lift} />
       </SubPage>
     );
 
   if (mode === "strength")
     return (
-      <SubPage title="Strength" onBack={() => setMode(null)}>
+      <SubPage title={t("ex.strength")} onBack={() => setMode(null)}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {Object.entries(LIFTS).map(([k, cfg]) => (
             <ChooserCard key={k}
@@ -53,14 +56,14 @@ export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <ChooserCard
         icon={<HeartPulse size={26} color={C.over} />}
-        title="Cardio"
-        body="Treadmill and other cardio — log minutes and calories burned."
+        title={t("ex.cardio")}
+        body={t("ex.cardioBody")}
         onClick={() => setMode("cardio")}
       />
       <ChooserCard
         icon={<Dumbbell size={26} color={C.teal} />}
-        title={<>Strength <Beta /></>}
-        body="Live lift coach for squat, deadlift, and bench — reps, range of motion, tempo, and voice cues from your camera."
+        title={<>{t("ex.strength")} <Beta /></>}
+        body={t("ex.strengthBody")}
         onClick={() => setMode("strength")}
       />
     </div>
@@ -70,10 +73,10 @@ export default function Exercise({ weightLb, todayCardio, addCardio, delCardio }
 function ChooserCard({ icon, title, body, onClick }) {
   return (
     <button onClick={onClick} style={{
-      textAlign: "left", background: C.panel, border: `1px solid ${C.border}`,
-      borderRadius: 14, padding: 18, cursor: "pointer", display: "flex", gap: 14, alignItems: "center",
+      textAlign: "left", background: "linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.03))", border: `1px solid ${C.border}`,
+      borderRadius: 20, padding: 18, cursor: "pointer", display: "flex", gap: 14, alignItems: "center", boxShadow: SHADOW,
     }}>
-      <span style={{ width: 48, height: 48, borderRadius: 12, background: C.panel2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{icon}</span>
+      <span style={{ width: 52, height: 52, borderRadius: 16, background: "rgba(255,255,255,0.07)", border: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{icon}</span>
       <span>
         <span style={{ display: "block", fontSize: 16, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{title}</span>
         <span style={{ display: "block", fontSize: 12.5, color: C.muted, marginTop: 4, lineHeight: 1.5 }}>{body}</span>
@@ -156,10 +159,10 @@ function sidePushup(lms) {
   return p;
 }
 function framingPushup(lms) {
-  if (!sidePushup(lms)) return "Adjust the camera — I need your arm (shoulder to wrist), hip, and legs from the side.";
+  if (!sidePushup(lms)) return t("fr.pushup1");
   const p = sidePushup(lms);
   if (Math.abs(p.sh.y - p.hip.y) > Math.abs(p.sh.x - p.hip.x))
-    return "Get into a plank side-on to the camera — I should see you horizontally.";
+    return t("fr.pushup2");
   return "";
 }
 
@@ -175,7 +178,7 @@ function sidePullup(lms) {
 }
 function framingPullup(lms) {
   if (!sidePullup(lms))
-    return "Frame your upper body — head, shoulders, arms, and hands on the bar.";
+    return t("fr.pullup");
   return "";
 }
 
@@ -204,10 +207,10 @@ function framingFullBody(lms) {
   // so framing is judged from hips/knees/ankles, which stay visible
   const legs = [LM.L_HIP, LM.R_HIP, LM.L_KNEE, LM.R_KNEE, LM.L_ANK, LM.R_ANK];
   if (legs.filter((i) => vis(lms[i]) < 0.5).length > 1)
-    return "Step back or zoom out — I need your hips, knees, and ankles in view.";
+    return t("fr.legs");
   const dxHips = Math.abs(lms[LM.L_HIP].x - lms[LM.R_HIP].x);
   const thigh = Math.hypot(lms[LM.L_HIP].x - lms[LM.L_KNEE].x, lms[LM.L_HIP].y - lms[LM.L_KNEE].y) || 0.2;
-  if (dxHips > thigh * 0.45) return "Turn 90° — I track this lift from the side.";
+  if (dxHips > thigh * 0.45) return t("fr.turn");
   return "";
 }
 
@@ -239,16 +242,16 @@ const CLEAN_JUMP_M = 0.08, CLEAN_LOOP_M = 0.12;    // foot travel / bar loop fla
 
 const LIFTS = {
   squat: {
-    label: "Squat",
+    get label() { return t("lift.squat.label"); },
     usesArms: false,
-    blurb: "Reps, depth to parallel, tempo, shin and torso angle checks.",
-    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height. Only shoulders-to-ankles need to be in frame — the head can be cut off. If the plates hide your hips, angle the camera ~15° toward your front. I'll confirm when you're in frame, count reps, and call <b style={{ color: C.text }}>"Up!"</b> when you break parallel.</>,
+    get blurb() { return t("lift.squat.blurb"); },
+    get setupCopy() { return rich(t("lift.squat.setup")); },
     pattern: "top",
     TOP: 158, START: 148, ASCEND_DELTA: 12,
     pick: sideBody,
     framing: framingFullBody,
     primary: (p) => angleDeg(p.hip, p.knee, p.ankle),
-    targetCue: "Up!",
+    get targetCue() { return t("cue.up"); },
     hitTarget: (p) => {
       const thigh = Math.hypot(p.hip.x - p.knee.x, p.hip.y - p.knee.y) || 0.001;
       return (p.hip.y - p.knee.y) / thigh >= SQUAT_DEPTH_MARGIN / 100;
@@ -275,47 +278,47 @@ const LIFTS = {
       gm: t.ascLeanMax - t.leanBottom > GM_DELTA,
     }),
     repOk: (r) => r.depth,
-    repVoice: (r, n) => (r.depth ? String(n) : `${n}. Deeper.`),
+    repVoice: (r, n) => (r.depth ? String(n) : t("v.deeper", { n })),
     chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
-    chart: { kind: "tempo", title: "Per rep — ↓ down / ↑ up in seconds · ✓ = hit depth" },
+    chart: { kind: "tempo", get title() { return t("chart.tempoDepth"); } },
     notes: (reps, avgSec) => {
       const out = [];
       const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
-      if (!shallow.length) out.push({ tone: "good", text: `All ${reps.length} reps hit depth. Solid.` });
-      else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} stopped above parallel.` });
-      fatigueNote(out, reps, "upMs", "Concentric");
+      if (!shallow.length) out.push({ tone: "good", text: t("sq.allDepth", { n: reps.length }) });
+      else out.push({ tone: "warn", text: t("sq.shallow", repList(shallow)) });
+      fatigueNote(out, reps, "upMs", t("note.concentric"));
       const margins = reps.filter((r) => r.depth).map((r) => r.depthMargin);
       if (margins.length >= 3 && Math.max(...margins) - Math.min(...margins) > 12)
-        out.push({ tone: "warn", text: "Depth was inconsistent rep to rep — pick a depth cue and hit the same groove every time." });
+        out.push({ tone: "warn", text: t("sq.inconsistent") });
       const slanted = reps.map((r, i) => (r.maxShin > SHIN_FLAG ? i + 1 : null)).filter(Boolean);
       if (slanted.length)
-        out.push({ tone: "warn", text: `Very slanted shins (knees far forward) on rep${slanted.length > 1 ? "s" : ""} ${slanted.join(", ")} — weight may be on your toes; try "sit back" and keep the whole foot planted.` });
+        out.push({ tone: "warn", text: t("sq.shins", repList(slanted)) });
       const gm = reps.map((r, i) => (r.gm ? i + 1 : null)).filter(Boolean);
       if (gm.length)
-        out.push({ tone: "warn", text: `Hips shot up first out of the hole on rep${gm.length > 1 ? "s" : ""} ${gm.join(", ")} — think "chest and hips rise together."` });
+        out.push({ tone: "warn", text: t("sq.gm", repList(gm)) });
       else if (reps.some((r) => r.maxLean > LEAN_FLAG))
-        out.push({ tone: "warn", text: "Heavy forward lean at the bottom — brace hard and keep your chest up." });
+        out.push({ tone: "warn", text: t("sq.lean") });
       goodNote(out, avgSec);
       return out;
     },
   },
 
   bench: {
-    label: "Bench press",
-    blurb: "Reps, range of motion at the elbow, press speed, forearm stacking.",
-    setupCopy: <>Tripod 2–3 m away, <b style={{ color: C.text }}>level with the bench and side-on</b>, so your near arm — shoulder, elbow, wrist — stays visible. I track the elbow of the arm closest to the camera and call <b style={{ color: C.text }}>"Press!"</b> at full range. Honest beta note: bench is the hardest lift to track; expect rougher edges than squat.</>,
+    get label() { return t("lift.bench.label"); },
+    get blurb() { return t("lift.bench.blurb"); },
+    get setupCopy() { return rich(t("lift.bench.setup")); },
     pattern: "top",
     TOP: 160, START: 150, ASCEND_DELTA: 12,
     pick: sideArm,
     framing: (lms) => {
-      if (!sideArm(lms)) return "Adjust the camera so your near arm — shoulder, elbow, wrist — is visible.";
+      if (!sideArm(lms)) return t("fr.bench1");
       const p = sideArm(lms);
       if (p.hip && vis(p.hip) >= 0.5 && Math.abs(p.sh.y - p.hip.y) > Math.abs(p.sh.x - p.hip.x))
-        return "Set up side-on to the bench — I should see you lying horizontally.";
+        return t("fr.bench2");
       return "";
     },
     primary: (p) => angleDeg(p.sh, p.el, p.wr),
-    targetCue: "Press!",
+    get targetCue() { return t("cue.press"); },
     hitTarget: (p, t) => t.aEMA <= BENCH_ROM,
     initRep: (t) => { t.forearmTilt = 0; },
     onTick: (p, t, phase, atMin) => {
@@ -327,36 +330,36 @@ const LIFTS = {
       forearmTilt: Math.round(t.forearmTilt),
     }),
     repOk: (r) => r.depth,
-    repVoice: (r, n) => (r.depth ? String(n) : `${n}. More range.`),
+    repVoice: (r, n) => (r.depth ? String(n) : t("v.moreRange", { n })),
     chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
-    chart: { kind: "tempo", title: "Per rep — ↓ down / ↑ up in seconds · ✓ = full range" },
+    chart: { kind: "tempo", get title() { return t("chart.tempoRange"); } },
     notes: (reps, avgSec) => {
       const out = [];
       const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
-      if (!shallow.length) out.push({ tone: "good", text: `Full range on all ${reps.length} reps.` });
-      else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} cut the descent short (elbow stayed above ${BENCH_ROM}°) — control the bar all the way to the chest.` });
-      fatigueNote(out, reps, "upMs", "Press speed");
+      if (!shallow.length) out.push({ tone: "good", text: t("bn.full", { n: reps.length }) });
+      else out.push({ tone: "warn", text: t("bn.short", { ...repList(shallow), deg: BENCH_ROM }) });
+      fatigueNote(out, reps, "upMs", t("note.pressSpeed"));
       const tilt = reps.map((r, i) => (r.forearmTilt > FOREARM_FLAG ? i + 1 : null)).filter(Boolean);
       if (tilt.length)
-        out.push({ tone: "warn", text: `Forearm wasn't vertical at the bottom on rep${tilt.length > 1 ? "s" : ""} ${tilt.join(", ")} — the bar may be drifting; aim to stack your wrist directly over your elbow at the touch.` });
+        out.push({ tone: "warn", text: t("bn.tilt", repList(tilt)) });
       const mins = reps.map((r) => r.minA);
       if (mins.length >= 3 && Math.max(...mins) - Math.min(...mins) > 15)
-        out.push({ tone: "warn", text: "Touch point / range varied a lot rep to rep — same groove every rep makes the weight feel lighter." });
+        out.push({ tone: "warn", text: t("bn.vary") });
       goodNote(out, avgSec);
       return out;
     },
   },
 
   pushup: {
-    label: "Push-ups",
-    blurb: "Reps, depth at the elbow, tempo, and hip sag / pike detection.",
-    setupCopy: <>Prop the phone <b style={{ color: C.text }}>low — near floor level</b>, 2–3 m to your side, so your whole plank fits the frame. I call <b style={{ color: C.text }}>"Up!"</b> when your elbow passes {PUSHUP_ROM}° and watch your body line for sagging or piking hips.</>,
+    get label() { return t("lift.pushup.label"); },
+    get blurb() { return t("lift.pushup.blurb"); },
+    get setupCopy() { return rich(t("lift.pushup.setup", { deg: PUSHUP_ROM })); },
     pattern: "top",
     TOP: 160, START: 150, ASCEND_DELTA: 12,
     pick: sidePushup,
     framing: framingPushup,
     primary: (p) => angleDeg(p.sh, p.el, p.wr),
-    targetCue: "Up!",
+    get targetCue() { return t("cue.up"); },
     hitTarget: (p, t) => t.aEMA <= PUSHUP_ROM,
     initRep: (t) => { t.bodyMin = 200; t.sag = false; },
     onTick: (p, t) => {
@@ -375,36 +378,36 @@ const LIFTS = {
       bodyMin: Math.round(t.bodyMin), sag: t.sag,
     }),
     repOk: (r) => r.depth,
-    repVoice: (r, n) => (r.depth ? String(n) : `${n}. Lower.`),
+    repVoice: (r, n) => (r.depth ? String(n) : t("v.lower", { n })),
     chip: (r) => `${(r.downMs / 1000).toFixed(1)}↓ ${(r.upMs / 1000).toFixed(1)}↑`,
-    chart: { kind: "tempo", title: "Per rep — ↓ down / ↑ up in seconds · ✓ = hit depth" },
+    chart: { kind: "tempo", get title() { return t("chart.tempoDepth"); } },
     notes: (reps, avgSec) => {
       const out = [];
       const shallow = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
-      if (!shallow.length) out.push({ tone: "good", text: `Full depth on all ${reps.length} reps.` });
-      else out.push({ tone: "warn", text: `Rep${shallow.length > 1 ? "s" : ""} ${shallow.join(", ")} stayed high — chest closer to the floor.` });
+      if (!shallow.length) out.push({ tone: "good", text: t("pu.full", { n: reps.length }) });
+      else out.push({ tone: "warn", text: t("pu.high", repList(shallow)) });
       const sag = reps.map((r, i) => (r.bodyMin < BODYLINE_FLAG && r.sag ? i + 1 : null)).filter(Boolean);
       const pike = reps.map((r, i) => (r.bodyMin < BODYLINE_FLAG && !r.sag ? i + 1 : null)).filter(Boolean);
-      if (sag.length) out.push({ tone: "warn", text: `Hips sagged on rep${sag.length > 1 ? "s" : ""} ${sag.join(", ")} — squeeze your glutes and brace like a plank.` });
-      if (pike.length) out.push({ tone: "warn", text: `Hips piked up on rep${pike.length > 1 ? "s" : ""} ${pike.join(", ")} — lower them into one straight line from shoulders to heels.` });
-      fatigueNote(out, reps, "upMs", "Push speed");
+      if (sag.length) out.push({ tone: "warn", text: t("pu.sag", repList(sag)) });
+      if (pike.length) out.push({ tone: "warn", text: t("pu.pike", repList(pike)) });
+      fatigueNote(out, reps, "upMs", t("note.pushSpeed"));
       goodNote(out, avgSec);
       return out;
     },
   },
 
   pullup: {
-    label: "Pull-ups",
-    blurb: "Reps, chin over the bar, pull speed, dead-hang and kipping checks.",
-    setupCopy: <>Prop the phone a few meters away — facing you or side-on both work — with your <b style={{ color: C.text }}>head, arms, and hips</b> in frame while hanging. A rep counts when your <b style={{ color: C.text }}>chin passes the bar</b> (nose above your hands) and you return to a hang.</>,
+    get label() { return t("lift.pullup.label"); },
+    get blurb() { return t("lift.pullup.blurb"); },
+    get setupCopy() { return rich(t("lift.pullup.setup")); },
     pattern: "top",
     TOP: PU_TOP, START: 140, ASCEND_DELTA: 12,
-    phaseLabels: { top: "hang", desc: "pull", asc: "lower" },
-    okLabel: "Chin over",
+    get phaseLabels() { return { top: t("ph.hang"), desc: t("ph.pull"), asc: t("ph.lower") }; },
+    get okLabel() { return t("co.chinOver"); },
     pick: sidePullup,
     framing: framingPullup,
     primary: (p) => angleDeg(p.sh, p.el, p.wr),
-    targetCue: "Good!",
+    get targetCue() { return t("cue.good"); },
     hitTarget: (p) => p.nose.y <= p.wr.y,
     initRep: (t) => { t.hipMinX = 9; t.hipMaxX = -9; t.torso = 0.001; t.maxA = 0; },
     onTick: (p, t) => {
@@ -422,110 +425,114 @@ const LIFTS = {
       fullHang: t.maxA >= PU_FULL_HANG,
     }),
     repOk: (r) => r.depth,
-    repVoice: (r, n) => (r.depth ? String(n) : `${n}. Higher.`),
+    repVoice: (r, n) => (r.depth ? String(n) : t("v.higher", { n })),
     chip: (r) => `${(r.downMs / 1000).toFixed(1)}↑ ${(r.upMs / 1000).toFixed(1)}↓`,
-    chart: { kind: "tempo", title: "Per rep — pull / lower in seconds · ✓ = chin over the bar", legendA: "pull (s)", legendB: "lower (s)" },
+    chart: { kind: "tempo", get title() { return t("chart.pullup"); }, get legendA() { return t("chart.pull"); }, get legendB() { return t("chart.lower"); } },
     notes: (reps, avgSec) => {
       const out = [];
       const short = reps.map((r, i) => (!r.depth ? i + 1 : null)).filter(Boolean);
-      if (!short.length) out.push({ tone: "good", text: `Chin over the bar on all ${reps.length} reps.` });
-      else out.push({ tone: "warn", text: `Rep${short.length > 1 ? "s" : ""} ${short.join(", ")} didn't get the chin over — pull the elbows down to your ribs to finish.` });
+      if (!short.length) out.push({ tone: "good", text: t("pl.all", { n: reps.length }) });
+      else out.push({ tone: "warn", text: t("pl.short", repList(short)) });
       const hang = reps.map((r, i) => (!r.fullHang ? i + 1 : null)).filter(Boolean);
       if (hang.length)
-        out.push({ tone: "warn", text: `No full dead hang before rep${hang.length > 1 ? "s" : ""} ${hang.join(", ")} — let the elbows straighten at the bottom for full range.` });
+        out.push({ tone: "warn", text: t("pl.hang", repList(hang)) });
       const kip = reps.map((r, i) => (r.swing > SWING_FLAG ? i + 1 : null)).filter(Boolean);
       if (kip.length)
-        out.push({ tone: "warn", text: `Noticeable swing on rep${kip.length > 1 ? "s" : ""} ${kip.join(", ")} — if you're going for strict reps, brace your core and squeeze your glutes to kill the kip.` });
-      fatigueNote(out, reps, "downMs", "Pull speed");
+        out.push({ tone: "warn", text: t("pl.kip", repList(kip)) });
+      fatigueNote(out, reps, "downMs", t("note.pullSpeed"));
       goodNote(out, avgSec);
       return out;
     },
   },
 
   clean: {
-    label: "Power clean",
+    get label() { return t("lift.clean.label"); },
     usesArms: false,
     barTracked: true,
-    blurb: "Bar path + velocity tracking, start position, foot travel, bar loop.",
-    setupCopy: <>Side view, 2–3 m away, whole body in frame. After the camera opens, <b style={{ color: C.text }}>tap the center of a plate, then its edge</b> — that locks the bar tracker and calibrates real units (bumpers are 45 cm). Then start the set, walk in, and grip the bar; I'll tell you when to begin. Caught reps count; misses get "no catch."</>,
+    get blurb() { return t("lift.clean.blurb"); },
+    get setupCopy() { return rich(t("lift.clean.setup")); },
     pattern: "bar",
-    okLabel: "Caught",
+    get okLabel() { return t("co.caught"); },
     pick: sideClean,
     framing: framingFullBody,
     repOk: (r) => r.caught,
-    chip: (r) => `${r.peakV.toFixed(2)} m/s · ${(r.pullMs / 1000).toFixed(1)}s${r.caught ? "" : " · miss"}`,
-    chart: { kind: "bars", title: "Peak bar velocity per rep (m/s)", value: (r) => r.peakV, unit: "", dec: 2 },
+    chip: (r) => `${r.peakV.toFixed(2)} m/s · ${(r.pullMs / 1000).toFixed(1)}s${r.caught ? "" : t("chip.miss")}`,
+    chart: { kind: "bars", get title() { return t("chart.clean"); }, value: (r) => r.peakV, unit: "", dec: 2 },
     notes: (reps) => {
       const out = [];
       const caught = reps.filter((r) => r.caught);
       const miss = reps.length - caught.length;
-      if (miss) out.push({ tone: "warn", text: `${miss} attempt${miss > 1 ? "s" : ""} weren't caught — they're the ✕ bars.` });
-      else if (caught.length) out.push({ tone: "good", text: `All ${caught.length} attempts caught.` });
+      if (miss) out.push({ tone: "warn", text: t("cl.missed", { n: miss, s: miss > 1 ? "s" : "" }) });
+      else if (caught.length) out.push({ tone: "good", text: t("cl.allCaught", { n: caught.length }) });
       const hips = caught.filter((r) => r.hipRatio != null);
       if (hips.length) {
         const avg = hips.reduce((a, r) => a + r.hipRatio, 0) / hips.length;
-        if (avg < CLEAN_HIP_HIGH) out.push({ tone: "warn", text: "Hips are starting high (back nearly horizontal) — set them lower with your chest up before you pull." });
-        else if (avg > CLEAN_HIP_LOW) out.push({ tone: "warn", text: "Hips are starting very low (squatty setup) — raise them until your shoulders are over the bar." });
-        else out.push({ tone: "good", text: "Start position looks solid — hips between knees and shoulders." });
+        if (avg < CLEAN_HIP_HIGH) out.push({ tone: "warn", text: t("cl.hipsHigh") });
+        else if (avg > CLEAN_HIP_LOW) out.push({ tone: "warn", text: t("cl.hipsLow") });
+        else out.push({ tone: "good", text: t("cl.startOk") });
       }
       const jump = caught.filter((r) => Math.abs(r.jumpM) > CLEAN_JUMP_M);
       if (jump.length) {
         const worst = jump.reduce((a, r) => (Math.abs(r.jumpM) > Math.abs(a.jumpM) ? r : a));
-        out.push({ tone: "warn", text: `Your feet traveled ${worst.jumpM > 0 ? "forward" : "backward"} up to ${Math.round(Math.abs(worst.jumpM) * 100)} cm between setup and catch — aim to land where you started.` });
+        out.push({ tone: "warn", text: t("cl.feet", { dir: t(worst.jumpM > 0 ? "cl.forward" : "cl.backward"), cm: Math.round(Math.abs(worst.jumpM) * 100) }) });
       }
       const loop = caught.filter((r) => r.loopM > CLEAN_LOOP_M);
       if (loop.length)
-        out.push({ tone: "warn", text: `The bar looped up to ${Math.round(Math.max(...loop.map((r) => r.loopM)) * 100)} cm away from your hips on ${loop.length} rep${loop.length > 1 ? "s" : ""} — keep it brushing your thighs through the pull.` });
+        out.push({ tone: "warn", text: t("cl.loop", { cm: Math.round(Math.max(...loop.map((r) => r.loopM)) * 100), n: loop.length, s: loop.length > 1 ? "s" : "" }) });
       if (caught.length >= 3 && caught[caught.length - 1].peakV < caught[0].peakV * 0.85)
-        out.push({ tone: "warn", text: `Peak bar speed fell ~${Math.round((1 - caught[caught.length - 1].peakV / caught[0].peakV) * 100)}% across the set — fatigue is setting in.` });
+        out.push({ tone: "warn", text: t("cl.fade", { pct: Math.round((1 - caught[caught.length - 1].peakV / caught[0].peakV) * 100) }) });
       if (caught.length)
-        out.push({ tone: "good", text: `Best bar speed: ${Math.max(...caught.map((r) => r.peakV)).toFixed(2)} m/s.` });
+        out.push({ tone: "good", text: t("cl.best", { v: Math.max(...caught.map((r) => r.peakV)).toFixed(2) }) });
       return out;
     },
   },
 
   deadlift: {
-    label: "Deadlift",
+    get label() { return t("lift.deadlift.label"); },
     usesArms: false,
-    blurb: "Reps at lockout, pull speed, hips-shooting-up detection.",
-    setupCopy: <>Phone on the tripod 2–3 m to your <b style={{ color: C.text }}>side</b>, about hip height, shoulders to ankles in frame. If the plates hide your hips, angle the camera ~15° toward your front. Reps count at <b style={{ color: C.text }}>lockout</b> — stand tall to finish each one. Walk to the bar after I confirm you're in frame.</>,
+    get blurb() { return t("lift.deadlift.blurb"); },
+    get setupCopy() { return rich(t("lift.deadlift.setup")); },
     pattern: "bottom",
     pick: (lms) => { const p = sideBody(lms); return p && p.shOk ? p : null; },
     framing: (lms) => {
       const f = framingFullBody(lms);
       if (f) return f;
       const p = sideBody(lms);
-      if (p && !p.shOk) return "Your shoulders are hidden — angle the camera so I can see your upper body.";
+      if (p && !p.shOk) return t("fr.shoulders");
       return "";
     },
-    chip: (r) => `${(r.pullMs / 1000).toFixed(1)}s pull${r.locked ? "" : " · soft"}`,
+    chip: (r) => `${t("chip.pull", { s: (r.pullMs / 1000).toFixed(1) })}${r.locked ? "" : t("chip.soft")}`,
     repOk: (r) => r.locked,
-    chart: { kind: "bars", title: "Pull time per rep — rising bars = slowing down", value: (r) => r.pullMs / 1000, unit: "s" },
+    chart: { kind: "bars", get title() { return t("chart.deadlift"); }, value: (r) => r.pullMs / 1000, unit: "s" },
     notes: (reps) => {
       const out = [];
       const soft = reps.map((r, i) => (!r.locked ? i + 1 : null)).filter(Boolean);
-      if (!soft.length) out.push({ tone: "good", text: `All ${reps.length} pulls finished at full lockout.` });
-      else out.push({ tone: "warn", text: `Rep${soft.length > 1 ? "s" : ""} ${soft.join(", ")} didn't reach a full stand — finish tall with hips through and shoulders back.` });
-      fatigueNote(out, reps, "pullMs", "Pull speed");
+      if (!soft.length) out.push({ tone: "good", text: t("dl.allLocked", { n: reps.length }) });
+      else out.push({ tone: "warn", text: t("dl.soft", repList(soft)) });
+      fatigueNote(out, reps, "pullMs", t("note.pullSpeed"));
       const hips = reps.map((r, i) => (r.hipsEarly ? i + 1 : null)).filter(Boolean);
       if (hips.length)
-        out.push({ tone: "warn", text: `Legs straightened before your hips came through on rep${hips.length > 1 ? "s" : ""} ${hips.join(", ")} (back finished the lift) — cue "push the floor away" and keep your chest up off the floor.` });
+        out.push({ tone: "warn", text: t("dl.hips", repList(hips)) });
       if (out.length === 1 && out[0].tone === "good")
-        out.push({ tone: "good", text: "Consistent pull pattern across the set. Keep the same setup." });
+        out.push({ tone: "good", text: t("dl.consistent") });
       return out;
     },
   },
 };
 
+// "Reps 2, 4": the rep numbers for a note, plus the English plural "s".
+function repList(nums) {
+  return { s: nums.length > 1 ? "s" : "", list: nums.join(t("list.sep")) };
+}
 function fatigueNote(out, reps, key, label) {
   if (reps.length < 3) return;
   const first = reps[0][key], last = reps[reps.length - 1][key];
   if (first > 0 && last > first * 1.5)
-    out.push({ tone: "warn", text: `${label} slowed ~${Math.round((last / first - 1) * 100)}% by the last rep — real fatigue. Fine on a working set; on warm-ups it means the jump was big.` });
+    out.push({ tone: "warn", text: t("note.fatigue", { label, pct: Math.round((last / first - 1) * 100) }) });
 }
 function goodNote(out, avgSec) {
   if (out.length === 1 && out[0].tone === "good" && avgSec)
-    out.push({ tone: "good", text: `Average rep took ${avgSec}s with a consistent pattern. Keep the same setup next set.` });
+    out.push({ tone: "good", text: t("note.good", { sec: avgSec }) });
 }
 
 /* ================================================================== */
@@ -535,6 +542,7 @@ const ARM_FRAMES = 40;
 
 function LiftCoach({ lift }) {
   const cfg = LIFTS[lift];
+  usePrefs();
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -608,6 +616,7 @@ function LiftCoach({ lift }) {
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
+      u.lang = speechLang();          // cues are spoken in the app's language
       u.rate = 1.12;
       window.speechSynthesis.speak(u);
     } catch {}
@@ -681,8 +690,8 @@ function LiftCoach({ lift }) {
     } catch (e) {
       stopCamera();
       setErr(e?.name === "NotAllowedError"
-        ? "Camera permission was denied. Allow camera access for this site and try again."
-        : `Couldn't start: ${e?.message || e}`);
+        ? t("co.camDenied")
+        : t("co.cantStart", { msg: e?.message || e }));
       setStage("idle");
     }
   }
@@ -759,7 +768,7 @@ function LiftCoach({ lift }) {
     liveRef.current = true;
     setStage("live");
     startRecorder();
-    say(cfg.pattern === "bottom" ? "Get in frame near the bar." : "Get your whole body in frame.", { force: true });
+    say(cfg.pattern === "bottom" ? t("v.frameBar") : t("v.frameBody"), { force: true });
   }
   function endSet() {
     liveRef.current = false; armedRef.current = false;
@@ -777,7 +786,7 @@ function LiftCoach({ lift }) {
       setHistory(next);
       persistSets(next);
     }
-    say(n ? `Set done. ${n} rep${n === 1 ? "" : "s"}.` : "Set done.", { force: true });
+    say(n ? t("v.doneN", { n, s: n === 1 ? "" : "s" }) : t("v.done"), { force: true });
   }
 
   useEffect(() => () => stopCamera(), []);
@@ -806,7 +815,7 @@ function LiftCoach({ lift }) {
     } else if (lms) {
       analyze(lms);
     } else {
-      setHint("No one in frame — adjust the camera so I can see you.");
+      setHint(t("fr.noOne"));
       if (trk.current) trk.current.goodStreak = 0;
     }
 
@@ -971,7 +980,7 @@ function LiftCoach({ lift }) {
     bar.lastY = null; bar.lastX = null; bar.vy = 0; bar.vx = 0; bar.coast = 0;
     bar.lost = false; bar.badFrames = 0; bar.path = [];
     bar.calStep = 2; setCalStep(2);
-    say("Bar locked.", { force: true });
+    say(t("v.barLocked"), { force: true });
   }
   function drawBarOverlay(ctx, w, h) {
     const bar = barRef.current;
@@ -1078,7 +1087,7 @@ function LiftCoach({ lift }) {
 
     /* arming */
     if (liveRef.current && !armedRef.current) {
-      setPhaseLabel("framing…");
+      setPhaseLabel(t("ph.framing"));
       const waitMsg = issue;
       const ready = !issue && !!pts;
       if (waitMsg) setHint(waitMsg);
@@ -1088,7 +1097,7 @@ function LiftCoach({ lift }) {
           armedRef.current = true; setArmed(true);
           resetTracking();
           lockRef.current = { pos: poseCenter(lms), miss: 0 };
-          say("Body in frame. Please begin.", { force: true });
+          say(t("v.begin"), { force: true });
         }
       } else {
         t.goodStreak = 0;
@@ -1100,7 +1109,7 @@ function LiftCoach({ lift }) {
       return;
     }
     if (!pts) return;
-    if (!liveRef.current) { setPhaseLabel("ready"); return; }
+    if (!liveRef.current) { setPhaseLabel(t("ph.ready")); return; }
 
     if (cfg.pattern === "top") analyzeTop(pts, t);
     else if (cfg.pattern === "bar") analyzeClean(pts, t);
@@ -1113,7 +1122,7 @@ function LiftCoach({ lift }) {
     t.aEMA = t.aEMA == null ? raw : t.aEMA * 0.7 + raw * 0.3;
     const A = t.aEMA;
 
-    const PL = cfg.phaseLabels || { top: lift === "bench" ? "lockout" : "standing", desc: "down", asc: "up" };
+    const PL = cfg.phaseLabels || { top: lift === "bench" ? t("ph.lockout") : t("ph.standing"), desc: t("ph.down"), asc: t("ph.up") };
     switch (t.phase) {
       case "STANDING":
         setPhaseLabel(PL.top);
@@ -1161,12 +1170,12 @@ function LiftCoach({ lift }) {
     if (!bar || bar.calStep !== 2) return;
     const pts = lms ? cfg.pick(lms) : null;
     if (bar.lost) {
-      setHint("Lost the plate — it re-locks when it's back in view, or tap Adjust bar.");
+      setHint(t("fr.lostPlate"));
       if (liveRef.current && !armedRef.current) t.goodStreak = 0;
       return;
     }
     if (liveRef.current && !armedRef.current) {
-      setPhaseLabel("locking…");
+      setPhaseLabel(t("ph.locking"));
       // Stillness = position range over ~1.2s, relative to plate size.
       // Scale-invariant and immune to per-pixel tracker jitter (which read
       // as huge phantom m/s when the plate was small in frame).
@@ -1188,11 +1197,11 @@ function LiftCoach({ lift }) {
         if (lms) lockRef.current = { pos: poseCenter(lms), miss: 0 };
         bar.stillBuf = [];
         setHint("");
-        say("Tracking the bar. Begin when ready.", { force: true });
-      } else setHint("Hold the bar still for a second to lock on…");
+        say(t("v.tracking"), { force: true });
+      } else setHint(t("fr.holdStill"));
       return;
     }
-    if (!liveRef.current) { setPhaseLabel("ready"); setHint(""); return; }
+    if (!liveRef.current) { setPhaseLabel(t("ph.ready")); setHint(""); return; }
     setHint("");
     analyzeClean(pts, t);
   }
@@ -1218,7 +1227,7 @@ function LiftCoach({ lift }) {
 
     switch (t.phase) {
       case "STANDING": // reused as FLOOR/ready
-        setPhaseLabel("set");
+        setPhaseLabel(t("ph.set"));
         if (hM > 0.09 && vUp > Math.max(0.15, vNoise)) {
           t.phase = "PULLING";
           t.repStart = performance.now();
@@ -1230,7 +1239,7 @@ function LiftCoach({ lift }) {
         }
         break;
       case "PULLING":
-        setPhaseLabel("pull");
+        setPhaseLabel(t("ph.pull"));
         t.peakV = Math.max(t.peakV, vUp);
         t.minBarY = Math.min(t.minBarY, bn.y);
         if (pts) t.maxLoop = Math.max(t.maxLoop, Math.abs(bn.x - pts.hip.x));
@@ -1243,7 +1252,7 @@ function LiftCoach({ lift }) {
         }
         break;
       case "CAUGHT":
-        setPhaseLabel("catch");
+        setPhaseLabel(t("ph.catch"));
         // stood up (pose) — or, with no usable pose, held the rack ~1s
         if ((poseFresh && t.kEMA >= 150) || performance.now() - t.caughtAt > 1000) {
           countClean(t, bar, mPerNX, true);
@@ -1254,7 +1263,7 @@ function LiftCoach({ lift }) {
         }
         break;
       case "RACKED":
-        setPhaseLabel("racked");
+        setPhaseLabel(t("ph.racked"));
         if (hM < 0.12) t.phase = "STANDING"; // bar back on the floor
         break;
     }
@@ -1278,7 +1287,7 @@ function LiftCoach({ lift }) {
       const n = repsRef.current.filter((r) => r.caught).length;
       say(String(n), { force: true });
       setFlash(true); setTimeout(() => setFlash(false), 600);
-    } else say("No catch.", { force: true });
+    } else say(t("v.noCatch"), { force: true });
   }
 
   /* deadlift: start standing, rep = pull from the floor to lockout */
@@ -1292,11 +1301,11 @@ function LiftCoach({ lift }) {
 
     switch (t.phase) {
       case "UP":
-        setPhaseLabel("standing");
+        setPhaseLabel(t("ph.standing"));
         if (hipA < DL_SETUP_HIP && lean > 35) { t.phase = "DOWN"; t.minHip = hipA; }
         break;
       case "DOWN":
-        setPhaseLabel("setup");
+        setPhaseLabel(t("ph.setup"));
         t.minHip = Math.min(t.minHip, hipA);
         if (hipA > t.minHip + 12) {
           t.phase = "PULLING";
@@ -1305,7 +1314,7 @@ function LiftCoach({ lift }) {
         }
         break;
       case "PULLING":
-        setPhaseLabel("pull");
+        setPhaseLabel(t("ph.pull"));
         if (t.leanAtKnees == null && kneeA >= 150) t.leanAtKnees = lean;
         if (hipA >= DL_LOCK_HIP && lean <= DL_LOCK_LEAN) {
           countPull(t, true);
@@ -1328,7 +1337,7 @@ function LiftCoach({ lift }) {
     repsRef.current = [...repsRef.current, rep];
     setReps(repsRef.current);
     const n = repsRef.current.length;
-    say(locked ? String(n) : `${n}. Lock it out.`, { force: true });
+    say(locked ? String(n) : t("v.lockOut", { n }), { force: true });
     if (locked) { setFlash(true); setTimeout(() => setFlash(false), 600); }
   }
 
@@ -1343,8 +1352,8 @@ function LiftCoach({ lift }) {
       <Card>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{cfg.label} coach</div>
-            <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>On-device tracking · video never leaves your phone</div>
+            <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{t("co.title", { lift: cfg.label })}</div>
+            <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>{t("co.sub")}</div>
           </div>
           {(stage === "setup" || stage === "live") && (
             <button onClick={() => setSound((x) => !x)} style={{ background: "transparent", border: `1px solid ${C.border}`, borderRadius: 10, color: sound ? C.teal : C.faint, padding: 8, cursor: "pointer", display: "flex" }}>
@@ -1360,10 +1369,10 @@ function LiftCoach({ lift }) {
             <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6 }}>{cfg.setupCopy}</div>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: C.text, cursor: "pointer" }}>
               <input type="checkbox" checked={recOn} onChange={(e) => setRecOn(e.target.checked)} style={{ accentColor: C.teal }} />
-              Record the set so I can save the video to my phone
+              {t("co.record")}
             </label>
-            <button onClick={() => start()} style={{ background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
-              Open camera
+            <button onClick={() => start()} style={{ background: GRAD, color: ON_GRAD, border: "none", borderRadius: 13, padding: "13px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
+              {t("co.open")}
             </button>
             {err && <div style={{ fontSize: 12, color: C.over }}>{err}</div>}
           </div>
@@ -1373,34 +1382,34 @@ function LiftCoach({ lift }) {
       {stage === "idle" && myHistory.length > 0 && (
         <Card>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>Recent sets</div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{t("co.recent")}</div>
             {myHistory.slice(0, 8).map((h) => {
               const d = new Date(h.ts);
-              const when = d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) +
-                " · " + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+              const when = d.toLocaleDateString(dateLocale(), { month: "short", day: "numeric" }) +
+                " · " + d.toLocaleTimeString(dateLocale(), { hour: "numeric", minute: "2-digit" });
               return (
                 <div key={h.id} style={{ display: "flex", alignItems: "center", gap: 10, background: C.panel2, borderRadius: 10, padding: "8px 12px" }}>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontSize: 13, color: C.text, fontWeight: 600 }}>
-                      {h.reps.length} rep{h.reps.length === 1 ? "" : "s"}
+                      {t("co.reps", { n: h.reps.length, s: h.reps.length === 1 ? "" : "s" })}
                       <span style={{ color: h.ok === h.reps.length ? C.good : C.warn, marginLeft: 8, fontSize: 12 }}>{h.ok}/{h.reps.length} ✓</span>
                     </div>
                     <div style={{ fontSize: 11, color: C.faint, marginTop: 2 }}>{when}</div>
                   </div>
-                  <button onClick={() => deleteSet(h.id)} aria-label="Delete set"
+                  <button onClick={() => deleteSet(h.id)} aria-label={t("co.delAria")}
                     style={{ background: "transparent", border: "none", color: C.faint, cursor: "pointer", padding: 6, display: "flex" }}>
                     <Trash2 size={16} />
                   </button>
                 </div>
               );
             })}
-            <div style={{ fontSize: 10.5, color: C.faint }}>Saved on this device only.</div>
+            <div style={{ fontSize: 10.5, color: C.faint }}>{t("co.localOnly")}</div>
           </div>
         </Card>
       )}
 
       {stage === "loading" && (
-        <Card><div style={{ textAlign: "center", color: C.faint, fontSize: 13 }}>Loading camera and pose model… first time takes a few seconds.</div></Card>
+        <Card><div style={{ textAlign: "center", color: C.faint, fontSize: 13 }}>{t("co.loading")}</div></Card>
       )}
 
       {(stage === "loading" || stage === "setup" || stage === "live") && (
@@ -1412,7 +1421,7 @@ function LiftCoach({ lift }) {
             {stage === "live" && (
               <div style={{ position: "absolute", top: 10, left: 12 }}>
                 <div style={{ fontSize: 56, fontWeight: 900, color: "#fff", textShadow: "0 2px 10px rgba(0,0,0,0.8)", lineHeight: 1, fontFamily: FONT_DISPLAY }}>{reps.length}</div>
-                <div style={{ fontSize: 12, color: "#cfd6e4", textShadow: "0 1px 6px rgba(0,0,0,0.8)" }}>{armed ? phaseLabel : "waiting for framing"}</div>
+                <div style={{ fontSize: 12, color: "#cfd6e4", textShadow: "0 1px 6px rgba(0,0,0,0.8)" }}>{armed ? phaseLabel : t("ph.waiting")}</div>
               </div>
             )}
             {stage === "live" && recorderRef.current && (
@@ -1446,7 +1455,7 @@ function LiftCoach({ lift }) {
                   <Camera size={15} color={C.faint} />
                   <select value={deviceId} onChange={(e) => switchDevice(e.target.value)}
                     style={{ flex: 1, background: C.panel2, color: C.text, border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 10px", fontSize: 12.5 }}>
-                    {devices.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}
+                    {devices.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || t("co.cam", { n: i + 1 })}</option>)}
                   </select>
                 </div>
               )}
@@ -1459,12 +1468,11 @@ function LiftCoach({ lift }) {
                 </div>
               )}
               {devices.length <= 1 && !zoomCaps && (
-                <div style={{ fontSize: 11.5, color: C.faint }}>This browser doesn't expose zoom or extra lenses — physically moving the tripod is the fallback.</div>
+                <div style={{ fontSize: 11.5, color: C.faint }}>{t("co.noZoom")}</div>
               )}
               {cfg.barTracked && stage === "setup" && calStep !== 2 && (
                 <div style={{ fontSize: 11.5, color: C.muted, lineHeight: 1.5 }}>
-                  <span style={{ color: "#E5604D", fontWeight: 700 }}>Red dot</span> = plate center · <span style={{ color: C.text, fontWeight: 700 }}>white dot</span> = plate edge.
-                  Tap to place, drag to fine-tune until the circle hugs the plate, then Lock bar.
+                  <span style={{ color: "#E5604D", fontWeight: 700 }}>{t("co.redDot")}</span>{t("co.redIs")}<span style={{ color: C.text, fontWeight: 700 }}>{t("co.whiteDot")}</span>{t("co.whiteIs")}
                 </div>
               )}
             </div>
@@ -1476,24 +1484,24 @@ function LiftCoach({ lift }) {
               {cfg.barTracked && calStep !== 2 ? (
                 <button onClick={lockBar} disabled={!calPts.c || !calPts.e}
                   style={{ flex: 1, background: calPts.c && calPts.e ? C.teal : C.panel2, color: calPts.c && calPts.e ? "#06231F" : C.faint, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: calPts.c && calPts.e ? "pointer" : "default" }}>
-                  {!calPts.c ? "Tap the plate center" : !calPts.e ? "Tap the plate edge" : "Lock bar"}
+                  {!calPts.c ? t("co.tapCenter") : !calPts.e ? t("co.tapEdge") : t("co.lock")}
                 </button>
               ) : (
-                <button onClick={beginSet} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
-                  Start set {recOn ? "· rec" : ""}
+                <button onClick={beginSet} style={{ flex: 1, background: GRAD, color: ON_GRAD, border: "none", borderRadius: 13, padding: "13px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
+                  {recOn ? t("co.startRec") : t("co.start")}
                 </button>
               )}
               {cfg.barTracked && calStep === 2 && (
                 <button onClick={() => { const b = barRef.current; if (b) { b.calStep = 0; b.tpl = null; b.path = []; } setCalStep(0); }}
                   style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 12px", fontSize: 12, cursor: "pointer" }}>
-                  Adjust bar
+                  {t("co.adjust")}
                 </button>
               )}
-              <button onClick={() => { stopCamera(); setStage("idle"); }} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>Cancel</button>
+              <button onClick={() => { stopCamera(); setStage("idle"); }} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>{t("common.cancel")}</button>
             </div>
           )}
           {stage === "live" && (
-            <button onClick={endSet} style={{ background: C.over, color: "#1a0505", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>End set</button>
+            <button onClick={endSet} style={{ background: C.over, color: "#1a0505", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{t("co.end")}</button>
           )}
         </>
       )}
@@ -1501,15 +1509,15 @@ function LiftCoach({ lift }) {
       {stage === "summary" && (
         <Card>
           <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>Set summary</div>
+            <div style={{ fontSize: 15, fontWeight: 700, color: C.text, fontFamily: FONT_DISPLAY }}>{t("co.summary")}</div>
             {reps.length === 0 ? (
-              <div style={{ fontSize: 13, color: C.muted }}>No reps detected. Check the framing and run another set.</div>
+              <div style={{ fontSize: 13, color: C.muted }}>{t("co.noReps")}</div>
             ) : (
               <>
                 <div style={{ display: "flex", gap: 22 }}>
-                  <SumStat label="Reps" value={reps.length} />
-                  <SumStat label={cfg.okLabel || (cfg.pattern === "bottom" ? "Locked out" : "Full range")} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
-                  <SumStat label={cfg.pattern === "top" ? "Avg tempo" : "Avg pull"} value={`${avgSec}s`} />
+                  <SumStat label={t("co.repsLabel")} value={reps.length} />
+                  <SumStat label={cfg.okLabel || (cfg.pattern === "bottom" ? t("co.locked") : t("co.fullRange"))} value={`${okReps}/${reps.length}`} color={okReps === reps.length ? C.good : C.warn} />
+                  <SumStat label={cfg.pattern === "top" ? t("co.avgTempo") : t("co.avgPull")} value={t("co.sec", { n: avgSec })} />
                 </div>
                 {cfg.barTracked && <BarPathCard reps={reps} />}
                 <RepChart reps={reps} cfg={cfg} />
@@ -1529,17 +1537,17 @@ function LiftCoach({ lift }) {
             )}
             {videoBlob && (
               <button onClick={saveVideo} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: C.panel2, color: C.text, border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 16px", fontSize: 13.5, fontWeight: 600, cursor: "pointer" }}>
-                <Download size={16} /> Save set video to this device ({(videoBlob.size / 1048576).toFixed(1)} MB)
+                <Download size={16} /> {t("co.saveVideo", { mb: (videoBlob.size / 1048576).toFixed(1) })}
               </button>
             )}
             {!videoBlob && recOn && reps.length > 0 && (
               <div style={{ fontSize: 11.5, color: C.faint, display: "flex", alignItems: "center", gap: 6 }}>
-                <VideoOff size={13} /> Recording wasn't available in this browser.
+                <VideoOff size={13} /> {t("co.noRec")}
               </div>
             )}
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => start(deviceId || undefined)} style={{ flex: 1, background: C.teal, color: "#06231F", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>New set</button>
-              <button onClick={() => setStage("idle")} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>Done</button>
+              <button onClick={() => start(deviceId || undefined)} style={{ flex: 1, background: GRAD, color: ON_GRAD, border: "none", borderRadius: 13, padding: "13px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>{t("co.newSet")}</button>
+              <button onClick={() => setStage("idle")} style={{ background: "transparent", color: C.faint, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, cursor: "pointer" }}>{t("co.done")}</button>
             </div>
           </div>
         </Card>
@@ -1561,7 +1569,7 @@ function SumStat({ label, value, color }) {
    "margin" — bars around a dashed baseline (squat depth, bench range)
    "bars"   — plain bars from zero (deadlift pull time)               */
 function RepChart({ reps, cfg }) {
-  const { kind, title, value, unit, dec = 1, legendA = "down (s)", legendB = "up (s)" } = cfg.chart;
+  const { kind, title, value, unit, dec = 1, legendA = t("chart.down"), legendB = t("chart.up") } = cfg.chart;
   const W = 320, H = 132, padL = 6, padB = 18;
 
   return (
@@ -1653,7 +1661,7 @@ function BarPathCard({ reps }) {
   return (
     <div>
       <div style={{ fontSize: 11.5, color: C.faint, marginBottom: 6 }}>
-        Bar path per rep (camera view) — dot marks liftoff
+        {t("chart.barPath")}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", background: C.panel2, borderRadius: 10 }}>
         {withPath.map((r, i) => {

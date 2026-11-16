@@ -1,6 +1,8 @@
 import React, { useRef, useState } from "react";
 import { X, Camera, RefreshCw } from "lucide-react";
 import { C, FONT_DISPLAY, FONT_MONO, Card, input, btnPrimary, btnGhost } from "./ui.jsx";
+import { t } from "../lib/i18n.js";
+import { getLang } from "../lib/prefsStore.js";
 
 // Resize to <=1024px and return base64 JPEG (keeps payload small + cheap).
 function fileToBase64(file) {
@@ -33,24 +35,24 @@ export default function PhotoEstimate({ meal, onAdd, onClose }) {
     setStage("loading"); setErrMsg(null);
     try {
       const image = await fileToBase64(file);
-      const r = await fetch("/api/estimate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ image, media_type: "image/jpeg" }) });
+      const r = await fetch("/api/estimate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ image, media_type: "image/jpeg", lang: getLang() }) });
       const data = await r.json();
       if (!r.ok) {
         setStage("error");
         setErrMsg(data.error === "not_configured"
-          ? "Photo estimate isn’t set up yet. Add an ANTHROPIC_API_KEY in your Vercel project settings to enable it."
-          : "Couldn’t estimate that photo. Try again, or log it manually.");
+          ? t("photo.notConfigured")
+          : t("photo.fail"));
         return;
       }
-      setEst({ name: data.name || "Meal", kcal: Math.round(data.kcal) || "", protein: Math.round(data.protein) || 0,
+      setEst({ name: data.name || t("photo.defaultName"), kcal: Math.round(data.kcal) || "", protein: Math.round(data.protein) || 0,
         carbs: Math.round(data.carbs) || 0, fat: Math.round(data.fat) || 0, fiber: Math.round(data.fiber) || 0, note: data.note || "" });
       setStage("result");
-    } catch (e2) { setStage("error"); setErrMsg("Couldn’t read that image. Try another photo."); }
+    } catch (e2) { setStage("error"); setErrMsg(t("photo.badImage")); }
   };
 
   const save = () => {
     if (!est.kcal) return;
-    onAdd({ name: est.name || "Meal (photo)", unit: "photo estimate", qty: 1, kcal: +est.kcal,
+    onAdd({ name: est.name || t("photo.defaultNameSaved"), unit: "photo estimate", qty: 1, kcal: +est.kcal,
       p: +est.protein || 0, c: +est.carbs || 0, f: +est.fat || 0, fib: +est.fiber || 0 });
     onClose();
   };
@@ -60,8 +62,8 @@ export default function PhotoEstimate({ meal, onAdd, onClose }) {
     <div style={overlay}>
       <div style={{ width: "100%", maxWidth: 440, padding: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-          <span style={{ color: C.text, fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 16 }}>Estimate from photo</span>
-          <button onClick={onClose} style={{ background: "transparent", border: "none", color: C.text, cursor: "pointer", display: "flex" }}><X size={22} /></button>
+          <span style={{ color: C.text, fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 16 }}>{t("photo.title")}</span>
+          <button onClick={onClose} aria-label={t("common.close")} style={{ background: "transparent", border: "none", color: C.text, cursor: "pointer", display: "flex" }}><X size={22} /></button>
         </div>
 
         <input ref={fileRef} type="file" accept="image/*" capture="environment" onChange={onFile} style={{ display: "none" }} />
@@ -69,39 +71,39 @@ export default function PhotoEstimate({ meal, onAdd, onClose }) {
         {stage === "pick" && (
           <Card>
             <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.6, marginBottom: 14 }}>
-              Take a photo of your meal and we’ll estimate the calories and macros. It’s a rough guess you can edit before saving — and the photo is never stored anywhere.
+              {t("photo.intro")}
             </div>
-            <button onClick={() => fileRef.current?.click()} style={{ ...btnPrimary, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}><Camera size={18} /> Take / choose photo</button>
+            <button onClick={() => fileRef.current?.click()} style={{ ...btnPrimary, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}><Camera size={18} /> {t("photo.take")}</button>
           </Card>
         )}
 
-        {stage === "loading" && <Card><div style={{ color: C.muted, fontSize: 13, textAlign: "center", padding: 12 }}>Estimating…</div></Card>}
+        {stage === "loading" && <Card><div style={{ color: C.muted, fontSize: 13, textAlign: "center", padding: 12 }}>{t("photo.estimating")}</div></Card>}
 
         {stage === "error" && (
           <Card>
             <div style={{ color: C.over, fontSize: 13, lineHeight: 1.6, marginBottom: 14 }}>{errMsg}</div>
-            <button onClick={() => setStage("pick")} style={btnGhost}>Try again</button>
+            <button onClick={() => setStage("pick")} style={btnGhost}>{t("photo.retry")}</button>
           </Card>
         )}
 
         {stage === "result" && (
           <Card>
             <div style={{ fontSize: 11, color: C.faint, lineHeight: 1.5, marginBottom: 10 }}>
-              Estimate — adjust anything before saving.{est.note ? ` ${est.note}` : ""}
+              {t("photo.adjust")}{est.note ? ` ${est.note}` : ""}
             </div>
-            <input value={est.name} onChange={(e) => set("name", e.target.value)} placeholder="Name" style={{ ...input, marginBottom: 8 }} />
+            <input value={est.name} onChange={(e) => set("name", e.target.value)} placeholder={t("photo.name")} style={{ ...input, marginBottom: 8 }} />
             <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-              <Labeled label="kcal"><input type="number" value={est.kcal} onChange={(e) => set("kcal", e.target.value)} style={input} /></Labeled>
-              <Labeled label="Protein"><input type="number" value={est.protein} onChange={(e) => set("protein", e.target.value)} style={input} /></Labeled>
+              <Labeled label={t("u.kcal")}><input type="number" value={est.kcal} onChange={(e) => set("kcal", e.target.value)} style={input} /></Labeled>
+              <Labeled label={t("macro.protein")}><input type="number" value={est.protein} onChange={(e) => set("protein", e.target.value)} style={input} /></Labeled>
             </div>
             <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-              <Labeled label="Carbs"><input type="number" value={est.carbs} onChange={(e) => set("carbs", e.target.value)} style={input} /></Labeled>
-              <Labeled label="Fiber"><input type="number" value={est.fiber} onChange={(e) => set("fiber", e.target.value)} style={input} /></Labeled>
-              <Labeled label="Fat"><input type="number" value={est.fat} onChange={(e) => set("fat", e.target.value)} style={input} /></Labeled>
+              <Labeled label={t("macro.carbs")}><input type="number" value={est.carbs} onChange={(e) => set("carbs", e.target.value)} style={input} /></Labeled>
+              <Labeled label={t("macro.fiber")}><input type="number" value={est.fiber} onChange={(e) => set("fiber", e.target.value)} style={input} /></Labeled>
+              <Labeled label={t("macro.fat")}><input type="number" value={est.fat} onChange={(e) => set("fat", e.target.value)} style={input} /></Labeled>
             </div>
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => fileRef.current?.click()} style={{ ...btnGhost, display: "flex", alignItems: "center", gap: 6 }}><RefreshCw size={14} /> Retake</button>
-              <button onClick={save} style={btnPrimary}>Add to {meal === "snack" ? "snacks" : "meals"}</button>
+              <button onClick={() => fileRef.current?.click()} style={{ ...btnGhost, display: "flex", alignItems: "center", gap: 6 }}><RefreshCw size={14} /> {t("photo.retake")}</button>
+              <button onClick={save} style={btnPrimary}>{t(meal === "snack" ? "photo.addSnacks" : "photo.addMeals")}</button>
             </div>
           </Card>
         )}

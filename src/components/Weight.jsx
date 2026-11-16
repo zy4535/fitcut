@@ -1,15 +1,20 @@
 import React, { useState } from "react";
-import { C, FONT_MONO, Card, Stat, Label, input, btnPrimary, Empty } from "./ui.jsx";
-import { r1, todayStr } from "../lib/calc.js";
+import { C, FONT_MONO, FONT_NUM, Card, Stat, Label, input, btnPrimary, Empty } from "./ui.jsx";
+import { todayStr } from "../lib/calc.js";
+import { t, shortDate } from "../lib/i18n.js";
+import { wOut, wIn, wUnit } from "../lib/units.js";
 
-export default function Weight({ weighIns, profile, addWeigh }) {
+// weighIns = the weigh-ins of the goal session in progress (all of them if sessions are off)
+export default function Weight({ weighIns, profile, addWeigh, session = null, hasPast = false }) {
   const [w, setW] = useState("");
   const [date, setDate] = useState(todayStr());
   const bulk = profile?.mode === "bulk";
 
-  const submit = () => { if (!w) return; addWeigh({ date, weight: +w }); setW(""); };
+  const wu = wUnit();
+  // typed in the person's units; always stored in pounds
+  const submit = () => { if (!w) return; addWeigh({ date, weight: wIn(+w) }); setW(""); };
 
-  const start = weighIns[0]?.weight ?? profile?.startWeight;
+  const start = session?.startWeight ?? weighIns[0]?.weight ?? profile?.startWeight;
   const cur = weighIns[weighIns.length - 1]?.weight ?? profile?.currentWeight;
   const goal = profile?.goalWeight;
   const delta = start != null && cur != null ? cur - start : null;
@@ -18,46 +23,48 @@ export default function Weight({ weighIns, profile, addWeigh }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <Card>
-        <Label>Log today’s weight</Label>
-        <input type="number" inputMode="decimal" step="0.1" placeholder="Weight (lb)" value={w}
+        <Label>{t("weight.logLabel")}</Label>
+        <input type="number" inputMode="decimal" step="0.1" placeholder={t("weight.placeholder", { wu })} value={w}
           onChange={(e) => setW(e.target.value)} style={{ ...input, marginBottom: 8 }} />
         <div style={{ display: "flex", gap: 8 }}>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={input} />
-          <button onClick={submit} style={{ ...btnPrimary, width: "auto", paddingLeft: 22, paddingRight: 22 }}>Log</button>
+          <button onClick={submit} style={{ ...btnPrimary, width: "auto", paddingLeft: 22, paddingRight: 22 }}>{t("weight.log")}</button>
         </div>
       </Card>
 
       {weighIns.length > 0 && (
         <Card>
-          <TrendChart data={weighIns} goal={goal} bulk={bulk} />
+          <TrendChart key={weighIns[0].id ?? weighIns[0].date} data={weighIns} goal={goal} bulk={bulk} />
           <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
-            <Stat label="Start" value={start != null ? r1(start) : "—"} unit="lb" />
-            <Stat label="Current" value={cur != null ? r1(cur) : "—"} unit="lb" />
-            <Stat label="Goal" value={goal != null ? r1(goal) : "—"} unit="lb" accent={C.good} />
+            <Stat label={t("stat.start")} value={start != null ? wOut(start) : "—"} unit={wu} />
+            <Stat label={t("stat.current")} value={cur != null ? wOut(cur) : "—"} unit={wu} />
+            <Stat label={t("stat.goal")} value={goal != null ? wOut(goal) : "—"} unit={wu} accent={C.good} />
           </div>
           {delta != null && (
-            <div style={{ marginTop: 12, fontFamily: FONT_MONO, fontSize: 13, color: onTrack ? C.good : C.warn }}>
-              {delta >= 0 ? "▲" : "▼"} {r1(Math.abs(delta))} lb since start
-              {goal != null && (bulk ? (goal > cur ? ` · ${r1(goal - cur)} lb to goal` : " · goal reached 🎉")
-                                     : (cur > goal ? ` · ${r1(cur - goal)} lb to goal` : " · goal reached 🎉"))}
+            <div style={{ marginTop: 12, fontFamily: FONT_MONO, fontSize: 14, fontWeight: 500, color: onTrack ? C.good : C.warn }}>
+              {t("weight.sinceStart", { arrow: delta >= 0 ? "▲" : "▼", n: wOut(Math.abs(delta)), wu })}
+              {goal != null && (bulk ? (goal > cur ? t("weight.toGoal", { n: wOut(goal - cur), wu }) : t("weight.reached"))
+                                     : (cur > goal ? t("weight.toGoal", { n: wOut(cur - goal), wu }) : t("weight.reached")))}
+            </div>
+          )}
+          {session && (
+            <div style={{ fontSize: 11, color: C.faint, marginTop: 8, lineHeight: 1.5 }}>
+              {t("weight.sessionSince", { date: shortDate(session.startDate) })}{hasPast ? " " + t("weight.pastHint") : ""}
             </div>
           )}
         </Card>
       )}
 
-      {weighIns.length === 0 && <Empty title="No weigh-ins yet"
-        body="Step on the scale each morning and log it here. FitCut plots the trend so day-to-day water-weight noise doesn’t spook you." />}
+      {weighIns.length === 0 && <Empty title={t("weight.empty.title")} body={t("weight.empty.body")} />}
     </div>
   );
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const fmtDate = (iso) => { const [, m, d] = iso.split("-"); return `${MONTHS[+m - 1]} ${+d}`; };
 
 function TrendChart({ data, goal, bulk }) {
   const [sel, setSel] = useState(data.length - 1);          // most recent selected by default
   const selIdx = Math.min(sel, data.length - 1);            // stays valid as new points arrive
-  const W = 320, H = 104, pad = 10;
+  const W = 320, H = 120, pad = 12;
   const ws = data.map((d) => d.weight);
   const all = goal != null ? [...ws, goal] : ws;
   const min = Math.min(...all), max = Math.max(...all), span = max - min || 1;
@@ -84,34 +91,46 @@ function TrendChart({ data, goal, bulk }) {
   return (
     <div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block", cursor: "pointer", touchAction: "manipulation" }}
-        onClick={onTap} role="img" aria-label="Weight trend — tap a point for details">
+        onClick={onTap} role="img" aria-label={t("weight.chartAria")}>
         <defs>
           <linearGradient id="wtFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={C.teal} stopOpacity="0.22" />
+            <stop offset="0%" stopColor={C.teal} stopOpacity="0.3" />
             <stop offset="100%" stopColor={C.teal} stopOpacity="0" />
           </linearGradient>
+          <linearGradient id="wtLine" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor={C.teal} />
+            <stop offset="100%" stopColor={C.mint} />
+          </linearGradient>
         </defs>
-        {goal != null && <line x1={pad} x2={W - pad} y1={y(goal)} y2={y(goal)} stroke={C.good} strokeWidth="1" strokeDasharray="4 4" opacity="0.7" />}
-        <path d={area} fill="url(#wtFill)" />
-        <path d={path} fill="none" stroke={C.teal} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+        {goal != null && (
+          <>
+            <line x1={pad} x2={W - pad} y1={y(goal)} y2={y(goal)} stroke={C.good} strokeWidth="1" strokeDasharray="3 5" opacity="0.75" />
+            <text x={W - pad} y={y(goal) - 4} textAnchor="end" style={{ fontSize: 8.5, fill: C.good, opacity: 0.9 }}>{t("stat.goal")} {wOut(goal)}</text>
+          </>
+        )}
+        <path className="fc-late" d={area} fill="url(#wtFill)" />
+        <path className="fc-draw" pathLength="1" d={path} fill="none" stroke="url(#wtLine)" strokeWidth="2.8" strokeLinejoin="round" strokeLinecap="round"
+          style={{ filter: "drop-shadow(0 3px 8px rgba(61,214,196,0.45))" }} />
         {/* selected-point crosshair */}
-        <line x1={x(selIdx)} x2={x(selIdx)} y1={pad - 2} y2={H - pad + 2} stroke={C.border} strokeWidth="1" />
-        {data.map((d, i) => (
-          <circle key={i} cx={x(i)} cy={y(d.weight)} r={i === selIdx ? 5 : dotR}
-            fill={i === selIdx ? C.text : C.teal}
-            stroke={i === selIdx ? C.teal : "none"} strokeWidth={i === selIdx ? 2.5 : 0} />
-        ))}
+        <line x1={x(selIdx)} x2={x(selIdx)} y1={pad - 2} y2={H - pad + 2} stroke="rgba(255,255,255,0.16)" strokeWidth="1" strokeDasharray="2 3" />
+        <g className="fc-late">
+          {data.map((d, i) => i !== selIdx && (
+            <circle key={i} cx={x(i)} cy={y(d.weight)} r={dotR} fill={C.bg} stroke={C.teal} strokeWidth="1.6" />
+          ))}
+          <circle className="fc-halo" cx={x(selIdx)} cy={y(s.weight)} r="5" fill={C.mint} />
+          <circle cx={x(selIdx)} cy={y(s.weight)} r="5" fill="#fff" stroke={C.teal} strokeWidth="2.5" />
+        </g>
       </svg>
       {/* readout for the selected weigh-in */}
       <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginTop: 10,
-        background: C.panel2, borderRadius: 10, padding: "8px 12px" }}>
-        <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: C.muted }}>{fmtDate(s.date)}</span>
-        <span style={{ fontFamily: FONT_MONO, fontSize: 15, fontWeight: 700, color: C.text }}>{r1(s.weight)} lb</span>
-        <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: chg == null ? C.faint : chgGood ? C.good : C.warn }}>
-          {chg == null ? "first entry" : `${chg >= 0 ? "▲" : "▼"} ${r1(Math.abs(chg))} vs prev`}
+        background: "rgba(255,255,255,0.05)", borderRadius: 12, padding: "8px 12px" }}>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.muted }}>{shortDate(s.date)}</span>
+        <span style={{ fontFamily: FONT_NUM, fontSize: 22, fontWeight: 600, color: C.text }}>{wOut(s.weight)} <span style={{ fontFamily: FONT_MONO, fontSize: 12, fontWeight: 500, color: C.muted }}>{wUnit()}</span></span>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 13, color: chg == null ? C.faint : chgGood ? C.good : C.warn }}>
+          {chg == null ? t("weight.first") : t("weight.vsPrev", { arrow: chg >= 0 ? "▲" : "▼", n: wOut(Math.abs(chg)) })}
         </span>
       </div>
-      <div style={{ fontSize: 10, color: C.faint, marginTop: 6 }}>Tap any point on the chart to inspect it.</div>
+      <div style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>{t("weight.tapHint")}</div>
     </div>
   );
 }

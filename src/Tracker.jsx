@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Home, Utensils, Scale, Settings, TrendingUp, TrendingDown, Dumbbell } from "lucide-react";
-import { C, FONT_DISPLAY, FONT_MONO, FONT_BODY, page, shell, topbar, scroll, navbar, navBtn, Splash } from "./components/ui.jsx";
-import { deriveTargets, todayStr, round, setTimezone } from "./lib/calc.js";
+import { C, FONT_DISPLAY, FONT_BODY, page, shell, scroll, Splash } from "./components/ui.jsx";
+import { deriveTargets, todayStr, setTimezone } from "./lib/calc.js";
 import * as db from "./lib/db.js";
+import { t, dateLocale } from "./lib/i18n.js";
+import { usePrefs } from "./lib/prefs.js";
+import { activeSession, pastSessions, sessionWeighIns, planNewSession, planBackfill } from "./lib/sessions.js";
 import Today from "./components/Today.jsx";
 import Food from "./components/Food.jsx";
 import Weight from "./components/Weight.jsx";
@@ -11,6 +14,7 @@ import Exercise from "./components/Exercise.jsx"
 
 export default function Tracker({ session }) {
   const uid = session.user.id;
+  usePrefs();
   const [tab, setTab] = useState("today");
   const [loaded, setLoaded] = useState(false);
   const [profile, setProfile] = useState(null);
@@ -18,15 +22,32 @@ export default function Tracker({ session }) {
   const [food, setFood] = useState([]);
   const [cardio, setCardio] = useState([]);
   const [recentFoods, setRecentFoods] = useState([]);
+  const [sessions, setSessions] = useState([]);        // goal sessions (lib/sessions.js)
+  const [sessionsOn, setSessionsOn] = useState(false); // false until the goal_sessions table exists
+  const backfilling = useRef(false);
 
   setTimezone(profile?.timezone || null);   // day resets in the user's chosen zone
   const today = todayStr();
 
   const reload = useCallback(async () => {
-    const [p, w, fl, cl, rf] = await Promise.all([
+    const [p, w, fl, cl, rf, gs] = await Promise.all([
       db.fetchProfile(uid), db.fetchWeighIns(uid), db.fetchFood(uid, today), db.fetchCardio(uid, today), db.fetchRecentFoods(uid),
+      db.fetchGoalSessions(uid),
     ]);
+    let list = gs.sessions;
+    // Sessions just switched on for someone who already has a goal: everything so
+    // far becomes their first session, so nothing changes until they start a new one.
+    if (gs.available && list.length === 0 && !backfilling.current) {
+      const first = planBackfill({ profile: p, weighIns: w, today });
+      if (first) {
+        backfilling.current = true;
+        try { list = [await db.createGoalSession(uid, first)]; }
+        catch { list = (await db.fetchGoalSessions(uid)).sessions; }   // another device got there first
+        finally { backfilling.current = false; }
+      }
+    }
     setProfile(p); setWeighIns(w); setFood(fl); setCardio(cl); setRecentFoods(rf);
+    setSessions(list); setSessionsOn(gs.available);
   }, [uid, today]);
 
   useEffect(() => { reload().finally(() => setLoaded(true)); }, [reload]);
@@ -49,8 +70,41 @@ export default function Tracker({ session }) {
   const fiberEaten = food.reduce((s, x) => s + (x.fib || 0) * x.qty, 0);
   const latestWeight = latestWeighIn ?? profile?.currentWeight ?? 160;
 
+  const current = sessionsOn ? activeSession(sessions) : null;                 // the session in progress
+  const shownWeighIns = useMemo(() => sessionWeighIns(weighIns, current), [weighIns, current]);
+
+  // The whole app takes its colour temperature from the phase: cool for a cut, warm for a bulk.
+  const mode = targets?.mode || profile?.mode || "cut";
+  useEffect(() => { document.documentElement.dataset.mode = mode; }, [mode]);
+
   // handlers
-  const onSaveProfile = async (p) => setProfile(await db.saveProfile(uid, p));
+  // Saving the goal. opts.newSessionOn (a date) starts a new goal session from that day;
+  // without it the session in progress is kept and only its goal is updated.
+  const onSaveProfile = async (p, opts = {}) => {
+    if (!sessionsOn) { setProfile(await db.saveProfile(uid, p)); return; }
+    if (current && !opts.newSessionOn) {
+      const saved = await db.saveProfile(uid, { ...p, startWeight: current.startWeight });
+      const updated = await db.updateGoalSession(current.id, { mode: p.mode, goalWeight: p.goalWeight, goalDate: p.goalDate });
+      setProfile(saved);
+      setSessions((l) => l.map((s) => (s.id === updated.id ? updated : s)));
+      return;
+    }
+    const plan = planNewSession({ active: current, weighIns, form: p, startDate: opts.newSessionOn || today });
+    let list = sessions;
+    if (plan.close) {
+      const closed = await db.updateGoalSession(plan.close.id, { endDate: plan.close.endDate, endWeight: plan.close.endWeight });
+      list = list.map((s) => (s.id === closed.id ? closed : s));
+    }
+    const created = await db.createGoalSession(uid, plan.create);
+    list = [...list, created];
+    const saved = await db.saveProfile(uid, { ...p, startWeight: plan.create.startWeight });
+    let ws = weighIns;
+    if (plan.addWeighIn) {
+      const w = await db.addWeighIn(uid, plan.addWeighIn);
+      ws = [...weighIns, w].sort((a, b) => a.date.localeCompare(b.date));
+    }
+    setSessions(list); setProfile(saved); setWeighIns(ws);
+  };
   const onAddFood = async (e) => {
     const saved = await db.addFood(uid, e);
     setFood((l) => [...l, saved]);
@@ -70,40 +124,37 @@ export default function Tracker({ session }) {
   return (
     <div style={page}>
       <div style={shell}>
-        <header style={topbar}>
-          <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, letterSpacing: "-0.02em", fontSize: 19 }}>
-            Fit<span style={{ color: C.teal }}>Cut</span>
+        <header className="fc-top">
+          <span style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, letterSpacing: "-0.02em", fontSize: 20 }}>
+            Fit<span className="fc-accent-text">Cut</span>
           </span>
           <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {targets && <ModePill mode={targets.mode} />}
-            <span style={{ fontFamily: FONT_MONO, fontSize: 11, color: C.faint }}>
-              {new Date().toLocaleDateString(undefined, { timeZone: profile?.timezone || undefined, weekday: "short", month: "short", day: "numeric" })}
+            <span style={{ fontFamily: FONT_BODY, fontSize: 12, color: C.muted }}>
+              {new Date().toLocaleDateString(dateLocale(), { timeZone: profile?.timezone || undefined, weekday: "short", month: "short", day: "numeric" })}
             </span>
           </span>
         </header>
 
         <main style={scroll}>
-          {tab === "today" && <Today {...{ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab }} />}
-          {tab === "food" && <Food {...{ todayFood: food, recentFoods, targets, burned, addFood: onAddFood, del: onDelFood }} />}
-
-          {tab === "weight" && <Weight {...{ weighIns, profile, addWeigh: onAddWeigh }} />}
-          {tab === "setup" && <Setup {...{ profile, save: onSaveProfile, latestWeighIn, targets }} />}
-          {tab === "exercise" && <Exercise {...{ uid, weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio }} />}
+          <div key={tab} className="fc-enter">
+            {tab === "today" && <Today {...{ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab, session: current, today }} />}
+            {tab === "food" && <Food {...{ todayFood: food, recentFoods, targets, burned, addFood: onAddFood, del: onDelFood }} />}
+            {tab === "weight" && <Weight {...{ weighIns: shownWeighIns, profile, addWeigh: onAddWeigh, session: current, hasPast: pastSessions(sessions).length > 0 }} />}
+            {tab === "setup" && <Setup {...{ profile, save: onSaveProfile, latestWeighIn, targets, sessionsOn, sessions, weighIns, today, uid, email: session.user.email }} />}
+            {tab === "exercise" && <Exercise {...{ uid, weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio }} />}
+          </div>
         </main>
 
-        <nav style={navbar}>
-          {[["today", Home, "Today"], ["food", Utensils, "Food"], ["exercise", Dumbbell, "Exercise"], ["weight", Scale, "Weight"], ["setup", Settings, "Goal"]].map(([k, Icon, label]) => (
-            <button key={k} onClick={() => setTab(k)} style={navBtn(tab === k)} aria-current={tab === k ? "page" : undefined}>
-              <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 44, height: 26, borderRadius: 999,
-                background: tab === k ? "rgba(61,214,196,0.14)" : "transparent", transition: "background-color 0.15s ease" }}>
-                <Icon size={19} strokeWidth={tab === k ? 2.4 : 1.8} />
-              </span>
-              <span style={{ fontSize: 10, fontFamily: FONT_BODY, fontWeight: tab === k ? 600 : 400 }}>{label}{k === "exercise" && (
-  <span style={{ fontSize: 8, fontWeight: 700, background: "#fbbf24",
-    color: "#0b0e13", borderRadius: 4, padding: "0 3px", marginLeft: 3 }}>β</span>
-)}</span>
-            </button>
-          ))}
+        <nav className="fc-nav">
+          <div className="fc-nav-pill">
+            {[["today", Home, t("nav.today")], ["food", Utensils, t("nav.food")], ["exercise", Dumbbell, t("nav.exercise")], ["weight", Scale, t("nav.weight")], ["setup", Settings, t("nav.goal")]].map(([k, Icon, label]) => (
+              <button key={k} onClick={() => setTab(k)} className={"fc-tab" + (tab === k ? " is-active" : "")} aria-current={tab === k ? "page" : undefined}>
+                <span className="fc-tab-icon"><Icon size={19} strokeWidth={tab === k ? 2.4 : 1.8} /></span>
+                <span className="fc-tab-label">{label}{k === "exercise" && <span className="fc-beta-dot">β</span>}</span>
+              </button>
+            ))}
+          </div>
         </nav>
       </div>
     </div>
@@ -113,10 +164,8 @@ export default function Tracker({ session }) {
 function ModePill({ mode }) {
   const bulk = mode === "bulk";
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontFamily: FONT_MONO, fontSize: 10,
-      fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", padding: "3px 8px", borderRadius: 999,
-      color: bulk ? C.warn : C.good, background: bulk ? "rgba(232,179,57,0.14)" : "rgba(88,201,122,0.14)" }}>
-      {bulk ? <TrendingUp size={11} /> : <TrendingDown size={11} />}{bulk ? "Bulk" : "Cut"}
+    <span className="fc-mode-pill">
+      {bulk ? <TrendingUp size={12} /> : <TrendingDown size={12} />}{bulk ? t("mode.bulk") : t("mode.cut")}
     </span>
   );
 }

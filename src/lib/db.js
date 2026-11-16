@@ -135,3 +135,56 @@ export async function fetchAllCardio(uid) {
   if (error) throw error;
   return (data || []).map((r) => ({ id: r.id, date: r.date, activity: r.activity, detail: r.detail, kcal: Number(r.kcal) }));
 }
+
+/* ---- Goal sessions (see lib/sessions.js) ---- */
+const sessionOut = (r) => ({ id: r.id, mode: r.mode, startDate: r.start_date, startWeight: Number(r.start_weight),
+  goalWeight: r.goal_weight == null ? null : Number(r.goal_weight), goalDate: r.goal_date,
+  endDate: r.end_date, endWeight: r.end_weight == null ? null : Number(r.end_weight) });
+const sessionIn = (s) => {
+  const row = {};
+  if ("mode" in s) row.mode = s.mode;
+  if ("startDate" in s) row.start_date = s.startDate;
+  if ("startWeight" in s) row.start_weight = s.startWeight;
+  if ("goalWeight" in s) row.goal_weight = s.goalWeight;
+  if ("goalDate" in s) row.goal_date = s.goalDate;
+  if ("endDate" in s) row.end_date = s.endDate;
+  if ("endWeight" in s) row.end_weight = s.endWeight;
+  return row;
+};
+
+// { available, sessions }. available is false when the goal_sessions table has
+// not been created yet (migration_add_goal_sessions.sql) — the app then behaves
+// as it did before sessions existed instead of failing to load.
+export async function fetchGoalSessions(uid) {
+  try {
+    const { data, error } = await supabase.from("goal_sessions").select("*").eq("user_id", uid).order("start_date");
+    if (error) return { available: false, sessions: [] };
+    return { available: true, sessions: (data || []).map(sessionOut) };
+  } catch { return { available: false, sessions: [] }; }
+}
+export async function createGoalSession(uid, s) {
+  const { data, error } = await supabase.from("goal_sessions").insert({ user_id: uid, ...sessionIn(s) }).select().single();
+  if (error) throw error;
+  return sessionOut(data);
+}
+export async function updateGoalSession(id, patch) {
+  const { data, error } = await supabase.from("goal_sessions").update(sessionIn(patch)).eq("id", id).select().single();
+  if (error) throw error;
+  return sessionOut(data);
+}
+
+// Date-range reads used by a session export (to = null means "up to now").
+export async function fetchFoodRange(uid, from, to) {
+  let q = supabase.from("food_log").select("*").eq("user_id", uid).gte("date", from);
+  if (to) q = q.lte("date", to);
+  const { data, error } = await q.order("date").order("created_at");
+  if (error) throw error;
+  return (data || []).map(foodOut);
+}
+export async function fetchCardioRange(uid, from, to) {
+  let q = supabase.from("cardio_log").select("*").eq("user_id", uid).gte("date", from);
+  if (to) q = q.lte("date", to);
+  const { data, error } = await q.order("date").order("created_at");
+  if (error) throw error;
+  return (data || []).map((r) => ({ id: r.id, date: r.date, activity: r.activity, detail: r.detail, kcal: Number(r.kcal) }));
+}

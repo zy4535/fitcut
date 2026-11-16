@@ -1,13 +1,15 @@
 import React from "react";
-import { TrendingUp, TrendingDown } from "lucide-react";
-import { C, FONT_MONO, FONT_BODY, Card, Stat, Row, Macro, Empty } from "./ui.jsx";
+import { TrendingUp, TrendingDown, Check } from "lucide-react";
+import { C, FONT_NUM, FONT_MONO, Card, Bar, Empty, alpha, useCountUp } from "./ui.jsx";
 import { round } from "../lib/calc.js";
+import { t } from "../lib/i18n.js";
+import { wOut, wUnit, paceOut, paceUnit } from "../lib/units.js";
+import { daysBetween } from "../lib/sessions.js";
 
-export default function Today({ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab }) {
+export default function Today({ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab, session = null, today }) {
   if (!profile || !targets) {
-    return <Empty title="Set your goal first"
-      body="Tell FitCut your stats, whether you’re cutting or bulking, your goal weight, and a target date. It’ll work out your daily calories and protein."
-      cta="Set up goal" onClick={() => setTab("setup")} />;
+    return <Empty title={t("today.empty.title")} body={t("today.empty.body")}
+      cta={t("today.empty.cta")} onClick={() => setTab("setup")} />;
   }
   const bulk = targets.mode === "bulk";
   const allowance = targets.budget + Math.round(burned);
@@ -18,81 +20,187 @@ export default function Today({ profile, targets, eaten, burned, proteinEaten, c
     if (eaten >= allowance * 0.95 && eaten <= allowance * 1.1) color = C.good;
     else if (eaten > allowance * 1.1) color = C.warn;
     else color = C.teal;
-    subtitle = remaining > 0 ? `kcal to hit ${allowance}` : `kcal over your ${allowance} target`;
+    subtitle = remaining > 0 ? t("today.sub.bulkToHit", { n: allowance }) : t("today.sub.bulkOver", { n: allowance });
   } else {
     const used = eaten / allowance;
     color = remaining < 0 ? C.over : used > 0.85 ? C.warn : C.good;
-    subtitle = remaining >= 0 ? `kcal left of ${allowance}` : `kcal over your ${allowance} budget`;
+    subtitle = remaining >= 0 ? t("today.sub.cutLeft", { n: allowance }) : t("today.sub.cutOver", { n: allowance });
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <Gauge frac={Math.min(1, eaten / allowance)} remaining={remaining} subtitle={subtitle} color={color} />
-      <div style={{ display: "flex", gap: 10 }}>
-        <Stat label={bulk ? "Target" : "Budget"} value={targets.budget} unit="kcal" />
-        <Stat label="Eaten" value={round(eaten)} unit="kcal" />
-        <Stat label="Burned" value={round(burned)} unit="kcal" accent={C.teal} />
-      </div>
-      <Card>
-        <Row label="Protein" cur={round(proteinEaten)} target={targets.proteinTarget} unit="g" color={C.protein} />
-        <Macro label="Carbs" value={round(carbsEaten)} color={C.warn} />
-        <Macro label="Fiber" value={round(fiberEaten)} color={C.good} />
-        <Macro label="Fat" value={round(fatEaten)} color={C.teal} last />
-      </Card>
-      <Card>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          {bulk ? <TrendingUp size={16} color={C.warn} /> : <TrendingDown size={16} color={C.good} />}
-          <span style={{ fontFamily: FONT_MONO, fontSize: 13, color: C.text }}>
-            {targets.paceLbWk} lb/wk {bulk ? "gain" : "loss"} · {targets.lbsDelta} lb to {bulk ? "gain" : "go"} · {targets.days} days
-          </span>
-        </div>
-        <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.5 }}>
-          Maintenance ≈ {targets.tdee} kcal · daily {bulk ? "surplus" : "deficit"} {targets.adjust} kcal
-        </div>
-        {targets.adapted && (
-          <div style={{ fontSize: 11, color: C.faint, marginTop: 4 }}>
-            Recalculated from your latest weigh-in ({targets.liveWeight} lb) to keep you on track for your date.
-          </div>
-        )}
-        {targets.aggressive && (
-          <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, background: "rgba(232,179,57,0.12)",
-            border: "1px solid rgba(232,179,57,0.3)", fontSize: 12, color: "#F0CE7E", lineHeight: 1.5 }}>
-            {targets.override
-              ? (bulk
-                  ? "You acknowledged a fast surplus. Expect some extra fat gain; a slower bulk stays leaner."
-                  : "You acknowledged a fast pace. Keep protein high, and keep a doctor or dietitian in the loop.")
-              : (bulk
-                  ? `Your date asks for ${targets.requestedPaceLbWk} lb/wk. FitCut is using a more standard ${targets.cappedPaceLbWk} lb/wk — acknowledge in the Goal tab to use your full pace, or push the date out.`
-                  : `Your date asks for ${targets.requestedPaceLbWk} lb/wk. FitCut is using a more standard ${targets.cappedPaceLbWk} lb/wk — acknowledge the risks in the Goal tab to use your full pace, or push the date out.`)}
-          </div>
-        )}
-      </Card>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <Dial frac={Math.min(1, eaten / allowance)} remaining={remaining} subtitle={subtitle} color={color}
+        sum={[[targets.budget, t(bulk ? "today.eq.target" : "today.eq.budget")], ["+", round(burned), t("today.eq.burned")], ["−", round(eaten), t("today.eq.eaten")]]} />
+      <Fuel protein={round(proteinEaten)} proteinTarget={targets.proteinTarget} carbs={round(carbsEaten)} fat={round(fatEaten)} fiber={round(fiberEaten)} />
+      <Journey {...{ profile, targets, session, today, bulk }} />
     </div>
   );
 }
 
-function Gauge({ frac, remaining, subtitle, color }) {
-  const pt = (f, r = 80) => { const a = Math.PI * (1 - Math.min(1, Math.max(0, f))); return [100 + r * Math.cos(a), 100 - r * Math.sin(a)]; };
-  const [bx, by] = pt(0), [ex, ey] = pt(1), [fx, fy] = pt(frac);
-  const ticks = [0.25, 0.5, 0.75].map((f) => { const [x1, y1] = pt(f, 68); const [x2, y2] = pt(f, 60); return { x1, y1, x2, y2, k: f }; });
+/* The dial: a half-circle of ticks, like the face of a scale, that light up as the
+   day's calories are used. The number in the middle is what's left (or still to eat
+   on a bulk); the line underneath shows the sum it comes from. */
+const TICKS = 61, CX = 150, CY = 150;
+const polar = (f, r) => { const a = Math.PI * (1 - f); return [CX + r * Math.cos(a), CY - r * Math.sin(a)]; };
+
+function Dial({ frac, remaining, subtitle, color, sum }) {
+  const shown = useCountUp(remaining);
+  const lit = frac <= 0 ? 0 : Math.max(1, Math.round(frac * (TICKS - 1)) + 1);
+  const [hx, hy] = polar(frac, 127);
   return (
-    <Card pad={20}>
-      <svg viewBox="0 0 200 118" style={{ width: "100%", display: "block" }} role="img" aria-label={`${remaining} ${subtitle}`}>
-        <defs>
-          <linearGradient id="gaugeStroke" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor={color} stopOpacity="0.45" />
-            <stop offset="100%" stopColor={color} />
-          </linearGradient>
-        </defs>
-        <path d={`M ${bx} ${by} A 80 80 0 0 1 ${ex} ${ey}`} fill="none" stroke={C.panel2} strokeWidth="14" strokeLinecap="round" />
-        {ticks.map((t) => <line key={t.k} x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} stroke={C.border} strokeWidth="2" strokeLinecap="round" />)}
-        {frac > 0.005 && (
-          <path d={`M ${bx} ${by} A 80 80 0 0 1 ${fx} ${fy}`} fill="none" stroke="url(#gaugeStroke)" strokeWidth="14" strokeLinecap="round"
-            style={{ filter: `drop-shadow(0 0 6px ${color}55)` }} />
-        )}
-        <text x="100" y="84" textAnchor="middle" style={{ fontFamily: FONT_MONO, fontSize: 32, fontWeight: 700, fill: color }}>{remaining}</text>
-        <text x="100" y="104" textAnchor="middle" style={{ fontFamily: FONT_BODY, fontSize: 10.5, fill: C.muted }}>{subtitle}</text>
-      </svg>
+    <Card pad={0} glow={color}>
+      <div style={{ position: "relative", padding: "18px 14px 0" }}>
+        <svg viewBox="0 0 300 160" style={{ width: "100%", display: "block" }} role="img" aria-label={`${remaining} ${subtitle}`}>
+          {Array.from({ length: TICKS }, (_, i) => {
+            const f = i / (TICKS - 1), major = i % 15 === 0, on = i < lit;
+            const [x1, y1] = polar(f, major ? 104 : 110), [x2, y2] = polar(f, 122);
+            return <line key={i} className={on ? "fc-tick fc-tick-on" : "fc-tick"} style={{ "--i": i }}
+              x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth={major ? 3 : 2.2} strokeLinecap="round"
+              stroke={on ? color : "rgba(255,255,255,0.11)"} opacity={on ? 0.5 + 0.5 * (i / Math.max(1, lit - 1)) : 1} />;
+          })}
+          {frac > 0 && (
+            <g className="fc-head">
+              <circle className="fc-halo" cx={hx} cy={hy} r="5" fill={color} />
+              <circle cx={hx} cy={hy} r="4.5" fill="#fff" stroke={color} strokeWidth="2.5" />
+            </g>
+          )}
+        </svg>
+        <div style={{ position: "absolute", left: 0, right: 0, bottom: 2, textAlign: "center", pointerEvents: "none" }}>
+          <div style={{ fontFamily: FONT_NUM, fontWeight: 700, fontSize: 76, lineHeight: 0.95, letterSpacing: "-0.01em", color,
+            textShadow: `0 0 34px ${alpha(color, 0.45)}`, fontVariantNumeric: "tabular-nums" }}>{shown}</div>
+          <div style={{ fontSize: 13, color: C.muted, marginTop: 4 }}>{subtitle}</div>
+        </div>
+      </div>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "center", gap: 12, padding: "16px 12px 16px", marginTop: 14,
+        borderTop: `1px solid ${C.border}` }}>
+        {sum.map((part, i) => {
+          const [op, value, label] = part.length === 3 ? part : [null, part[0], part[1]];
+          return (
+            <React.Fragment key={i}>
+              {op && <span style={{ fontFamily: FONT_NUM, fontSize: 22, fontWeight: 500, color: C.faint, lineHeight: 1.1 }}>{op}</span>}
+              <span style={{ textAlign: "center", minWidth: 62 }}>
+                <span style={{ display: "block", fontFamily: FONT_NUM, fontSize: 24, fontWeight: 600, lineHeight: 1.05, color: C.text }}>{value}</span>
+                <span style={{ display: "block", fontSize: 11.5, color: C.muted, marginTop: 2 }}>{label}</span>
+              </span>
+            </React.Fragment>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+/* Protein against its target, then where the day's calories came from. */
+function Fuel({ protein, proteinTarget, carbs, fat, fiber }) {
+  const g = t("u.g");
+  const hit = proteinTarget > 0 && protein >= proteinTarget;
+  const parts = [[t("macro.protein"), protein, protein * 4, C.protein], [t("macro.carbs"), carbs, carbs * 4, C.warn], [t("macro.fat"), fat, fat * 9, C.teal]];
+  const total = parts.reduce((s, p) => s + p[2], 0);
+  return (
+    <Card>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
+        <span style={{ fontSize: 13.5, color: C.text, fontWeight: 600 }}>{t("macro.protein")}</span>
+        <span style={{ fontFamily: FONT_NUM, fontSize: 22, fontWeight: 600, color: C.text }}>
+          {protein}<span style={{ color: C.faint, fontWeight: 500 }}> / {proteinTarget} {g}</span>
+        </span>
+      </div>
+      <Bar pct={protein / (proteinTarget || 1)} color={hit ? C.good : C.protein} />
+      {hit && (
+        <div className="fc-pop" style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: C.good, marginTop: 7 }}>
+          <Check size={13} /> {t("today.proteinHit")}
+        </div>
+      )}
+
+      <div style={{ fontSize: 12, color: C.muted, margin: "16px 0 8px" }}>{t("today.split")}</div>
+      {total > 0 ? (
+        <>
+          <div style={{ display: "flex", gap: 3, height: 12 }}>
+            {parts.filter((p) => p[2] > 0).map(([label, , kcal, c]) => (
+              <div key={label} className="fc-bar-fill" title={label} style={{ flex: kcal, minWidth: 6, borderRadius: 6, background: c }} />
+            ))}
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", marginTop: 10 }}>
+            {parts.map(([label, grams, , c]) => (
+              <span key={label} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: C.muted }}>
+                <span style={{ width: 8, height: 8, borderRadius: 3, background: c }} />{label}
+                <b style={{ fontFamily: FONT_MONO, fontWeight: 600, color: C.text }}>{grams} {g}</b>
+              </span>
+            ))}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: C.muted }}>
+              <span style={{ width: 8, height: 8, borderRadius: 3, border: `1.5px solid ${C.good}` }} />{t("macro.fiber")}
+              <b style={{ fontFamily: FONT_MONO, fontWeight: 600, color: C.text }}>{fiber} {g}</b>
+            </span>
+          </div>
+        </>
+      ) : (
+        <>
+          <div style={{ height: 12, borderRadius: 6, background: "rgba(255,255,255,0.07)" }} />
+          <div style={{ fontSize: 12, color: C.faint, marginTop: 8, lineHeight: 1.5 }}>{t("today.splitEmpty")}</div>
+        </>
+      )}
+    </Card>
+  );
+}
+
+/* The road from the session's start weight to the goal, with today's weight on it,
+   plus how fast the plan is moving. */
+function Journey({ profile, targets, session, today, bulk }) {
+  const wu = wUnit(), pu = paceUnit();
+  const paceP = { pace: paceOut(targets.paceLbWk), delta: wOut(targets.lbsDelta), days: targets.days, wu, pu };
+  const capP = { req: paceOut(targets.requestedPaceLbWk), cap: paceOut(targets.cappedPaceLbWk), wu, pu };
+  const start = session?.startWeight ?? profile.startWeight ?? profile.currentWeight;
+  const goal = profile.goalWeight, now = targets.liveWeight;
+  const span = goal - start;
+  const prog = span === 0 ? 1 : Math.max(0, Math.min(1, (now - start) / span));
+  const tone = bulk ? C.warn : C.good;
+  const dayN = session && today ? daysBetween(session.startDate, today) + 1 : null;
+  const dayTotal = session && profile.goalDate >= session.startDate ? daysBetween(session.startDate, profile.goalDate) + 1 : null;
+
+  return (
+    <Card>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 36 }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13.5, fontWeight: 600, color: C.text }}>
+          {bulk ? <TrendingUp size={16} color={tone} /> : <TrendingDown size={16} color={tone} />}
+          {dayN && dayTotal && dayN <= dayTotal ? t("today.day", { n: dayN, total: dayTotal }) : t("today.daysLeft", { n: targets.days })}
+        </span>
+        {dayN && dayTotal && dayN <= dayTotal && <span style={{ fontSize: 12, color: C.muted }}>{t("today.daysLeft", { n: targets.days })}</span>}
+      </div>
+
+      <div style={{ position: "relative", height: 10, borderRadius: 10, background: "rgba(255,255,255,0.07)" }}>
+        <div className="fc-bar-fill" style={{ width: `${prog * 100}%`, height: "100%", borderRadius: 10,
+          background: `linear-gradient(90deg, ${alpha(tone, 0.5)}, ${tone})`, boxShadow: `0 0 14px ${alpha(tone, 0.5)}` }} />
+        <div style={{ position: "absolute", top: "50%", left: `${prog * 100}%`, transform: "translate(-50%, -50%)" }}>
+          <div style={{ width: 16, height: 16, borderRadius: "50%", background: "#fff", border: `3px solid ${tone}`, boxShadow: `0 0 0 4px ${alpha(tone, 0.2)}` }} />
+          <div style={{ position: "absolute", bottom: 22, left: "50%", transform: `translateX(${prog < 0.14 ? "-22%" : prog > 0.86 ? "-78%" : "-50%"})`, whiteSpace: "nowrap",
+            fontFamily: FONT_NUM, fontSize: 17, fontWeight: 600, color: C.text }}>
+            {wOut(now)} <span style={{ fontFamily: FONT_MONO, fontSize: 11.5, fontWeight: 500, color: C.muted }}>{wu} · {t("today.now")}</span>
+          </div>
+        </div>
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, fontSize: 12, color: C.muted }}>
+        <span>{t("stat.start")} <b style={{ fontFamily: FONT_MONO, fontWeight: 600, color: C.text }}>{wOut(start)}</b></span>
+        <span>{t("stat.goal")} <b style={{ fontFamily: FONT_MONO, fontWeight: 600, color: tone }}>{wOut(goal)}</b></span>
+      </div>
+
+      <div style={{ fontFamily: FONT_MONO, fontSize: 14, fontWeight: 500, color: C.text, marginTop: 16 }}>
+        {t(bulk ? "today.paceBulk" : "today.paceCut", paceP)}
+      </div>
+      <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.5, marginTop: 4 }}>
+        {t(bulk ? "today.maintSurplus" : "today.maintDeficit", { tdee: targets.tdee, adj: targets.adjust })}
+      </div>
+      {targets.adapted && (
+        <div style={{ fontSize: 11.5, color: C.faint, marginTop: 4, lineHeight: 1.5 }}>
+          {t("today.adapted", { w: wOut(targets.liveWeight), wu })}
+        </div>
+      )}
+      {targets.aggressive && (
+        <div style={{ marginTop: 12, padding: "9px 11px", borderRadius: 12, background: "rgba(240,181,69,0.11)",
+          border: "1px solid rgba(240,181,69,0.28)", fontSize: 12.5, color: "#F3D288", lineHeight: 1.5 }}>
+          {targets.override
+            ? t(bulk ? "today.ackBulk" : "today.ackCut")
+            : t(bulk ? "today.capBulk" : "today.capCut", capP)}
+        </div>
+      )}
     </Card>
   );
 }
