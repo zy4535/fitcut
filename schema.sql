@@ -95,3 +95,29 @@ grant select, insert, update, delete on public.goal_sessions to authenticated;
 create index if not exists goal_sessions_user_start on public.goal_sessions (user_id, start_date);
 -- At most one session in progress per person.
 create unique index if not exists goal_sessions_one_active on public.goal_sessions (user_id) where end_date is null;
+
+-- Strength sets (camera coach or typed in). The app keeps a copy on the device
+-- and syncs it with this table. See migration_add_lift_sets.sql for older projects.
+create table if not exists public.lift_sets (
+  id           uuid primary key default gen_random_uuid(),
+  user_id      uuid not null references auth.users on delete cascade,
+  lift         text not null,              -- "squat", "bench", ... or an exercise name
+  weight       numeric,                    -- pounds; empty = bodyweight
+  reps         integer not null default 0, -- reps counted
+  ok_reps      integer,                    -- reps the coach judged complete
+  good_reps    integer,                    -- reps the person confirmed
+  source       text default 'coach',       -- 'coach' (camera) or 'manual' (typed in)
+  details      jsonb,                      -- per-rep tempo / bar path from the coach
+  performed_at timestamptz default now(),
+  created_at   timestamptz default now()
+);
+
+alter table public.lift_sets enable row level security;
+
+drop policy if exists "own lift_sets" on public.lift_sets;
+create policy "own lift_sets" on public.lift_sets
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+grant select, insert, update, delete on public.lift_sets to authenticated;
+
+create index if not exists lift_sets_user_time on public.lift_sets (user_id, performed_at desc);

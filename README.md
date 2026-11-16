@@ -39,7 +39,7 @@ Don't run it yet — it needs Supabase keys first (Step 3).
 ## Step 2 — Create your Supabase project + database
 
 1. Go to https://supabase.com → **New project**. Pick a name and a database password (save it somewhere). Wait ~2 minutes for it to provision.
-2. In the project, open **SQL Editor → New query**. Open the `schema.sql` file from this project, paste the whole thing in, and click **Run**. This creates the tables (`profiles`, `weigh_ins`, `food_log`, `cardio_log`, `goal_sessions`) and turns on Row-Level Security so each user only sees their own rows.
+2. In the project, open **SQL Editor → New query**. Open the `schema.sql` file from this project, paste the whole thing in, and click **Run**. This creates the tables (`profiles`, `weigh_ins`, `food_log`, `cardio_log`, `goal_sessions`, `lift_sets`) and turns on Row-Level Security so each user only sees their own rows.
 3. Open **Authentication → Providers** and make sure **Email** is enabled (it is by default).
    - For easy testing, you can turn **off** "Confirm email" under Authentication → Providers → Email, so new accounts work instantly without an email round-trip. Turn it back on later if you want.
 
@@ -134,12 +134,19 @@ src/
     Today.jsx              calorie gauge + macros + pace
     Food.jsx               Open Food Facts search + day log
     Cardio.jsx             treadmill (ACSM) + other cardio
+    Exercise.jsx           Exercise tab: Cardio, Strength (camera lift coach), History
+    History.jsx            everything logged in the Exercise tab, with delete
+    LiftExtras.jsx         weight entry for a set + the "Next set" card
     Weight.jsx             weigh-in + trend chart
     Setup.jsx              goal: cut/bulk, stats, target date
     ui.jsx                 shared styled components + theme (colours, fonts, buttons)
   index.css                background glow, tab bar, animations
   lib/
     calc.js                BMR/TDEE, targets, ACSM, MET
+    barTracker.js          power clean: follows the plate and counts reps (no camera code)
+    progression.js         next-set suggestions for strength / muscle growth / endurance
+    liftLog.js             strength sets: device copy + background sync with the account
+    lifts.js               exercise names (coached lifts + common ones)
     sessions.js            goal sessions: start a new one, summaries, per-session export
     foods.js               Open Food Facts search + seed fallback
     db.js                  all Supabase reads/writes
@@ -207,3 +214,43 @@ A goal session is one stretch of working toward one goal: a start date and start
 - **Background, tab bar and motion** — `src/index.css`. The soft glow behind the app follows the mode: teal for a cut, amber for a bulk (`html[data-mode]`, set in `Tracker.jsx`).
 - **Fonts** — Space Grotesk for the wordmark and headings, Barlow Condensed for big numbers, Barlow Semi Condensed for small data. They load from Google Fonts in `index.html`; if that fails the app falls back to system fonts.
 - **Motion** — the Today dial fills, numbers count up and the weight line draws in once per visit. People who turn on "reduce motion" on their phone get the finished state with no animation.
+
+## Exercise tab: lift coach, history, next-set suggestions
+
+**History** (Exercise → History) lists every cardio entry and strength set, newest first, with a filter for All / Cardio / Strength. The bin icon asks first ("Delete?") and deletes on the second tap.
+
+- Cardio comes from the account (`cardio_log`). Deleting a cardio entry from today also updates the Today screen.
+- Strength sets are saved to the account too (`lift_sets`), so they are the same on every device. The app works from a copy on the device and syncs in the background (`src/lib/liftLog.js`): a set logged with no signal is kept on the phone and sent the next time the app can reach the account, and a delete made offline is retried the same way.
+- **Database** — new projects get `lift_sets` from `schema.sql`. For an existing project, run `migration_add_lift_sets.sql` once in Supabase → SQL Editor (safe to run twice, and safe if an older `lift_sets` table exists). Until then sets stay on the device, History says so, and they are copied up automatically once the table exists. Sets saved on the device by earlier versions are picked up the same way.
+
+**Log a set by hand** (top of History). Pick an exercise (the six coached lifts, a few common ones, or "Other…" with your own name), type the weight and reps, and the Next set advice appears as you type. "Save to history" keeps the set. Leave the weight empty for bodyweight exercises. The exercise list is in `src/lib/lifts.js`.
+
+**Logging a set.** When a set ends, the summary has a "Weight on the bar" box (pre-filled with the last weight used for that lift) and a "Good reps" counter (pre-filled with the reps the coach judged complete). Both can be corrected, and the saved set updates as you type. Weights are stored in pounds like everywhere else. No video is ever saved to the account; only the numbers for each rep.
+
+**Next set.** From weight × good reps, FitCut suggests what to load next for each goal:
+
+| Goal | Rep range |
+|---|---|
+| Strength | 1–6 |
+| Muscle growth | 8–12 |
+| Endurance | 15+ |
+
+The rules are in `src/lib/progression.js`:
+
+- More reps than the range → heavier. The weight comes from an estimated one-rep max (Epley: weight × (1 + reps / 30)), capped at +15% per step.
+- Inside the range → same weight, one more rep. At the top of the range → the smallest step up.
+- One or two reps short → same weight, build up. Well short → lighter.
+- Weights snap to what can be loaded: 5 lb steps (2.5 kg in metric). Barbell lifts never go below the empty bar (45 lb / 20 kg).
+- Push-ups and pull-ups have no weight, so the advice is about reps or making the movement harder or easier.
+
+Example: 135 lb × 13 gives +20 lb for strength, +10 lb for muscle growth, and the same weight for endurance.
+
+**Power clean bar tracking** (`src/lib/barTracker.js`). You mark the plate's centre and edge; the tracker learns the plate's brightness at each distance from the centre and looks for that pattern each frame near where the plate is heading. Because the pattern is the same however the plate is turned, a spinning or rolled plate is still found.
+
+- A rep is **caught** when the bar peaks at rack height (at least 0.75 m above where it rested) and is still up there 0.45 s later. A pull that reaches at least 0.7 m and comes back down without that is a **miss**. Lower lifts (a deadlift, standing up to the hang) are ignored.
+- The floor position is re-measured whenever the bar rests, so putting it down in a different spot doesn't break the next rep.
+- "Lock bar" refuses a spot it couldn't follow (dots too close, plate at the edge of the picture, or a blank area) and says what to change.
+- Heights assume full-size 45 cm bumper plates. Smaller plates make every height read too large.
+
+**Checks.** The tracker and the rep rules have no camera code in them, so they are tested with simulated footage: a textured plate moving over a cluttered background with blur, noise, brightness changes, uneven frame timing, a spinning plate, and someone walking in front. That is a simulation, not a gym; lighting, plate designs and camera angles in real use will differ, so treat the coach as beta.
+

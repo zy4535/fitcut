@@ -11,6 +11,7 @@ import Food from "./components/Food.jsx";
 import Weight from "./components/Weight.jsx";
 import Setup from "./components/Setup.jsx";
 import Exercise from "./components/Exercise.jsx"
+import { setLiftUser, syncSets } from "./lib/liftLog.js"
 
 export default function Tracker({ session }) {
   const uid = session.user.id;
@@ -27,6 +28,8 @@ export default function Tracker({ session }) {
   const backfilling = useRef(false);
 
   setTimezone(profile?.timezone || null);   // day resets in the user's chosen zone
+  setLiftUser(uid);                         // strength sets on this device belong to this account
+  useEffect(() => { syncSets(); }, [uid]);  // ...and are copied to it in the background
   const today = todayStr();
 
   const reload = useCallback(async () => {

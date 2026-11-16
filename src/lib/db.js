@@ -96,34 +96,51 @@ export async function fetchRecentFoods(uid, limit = 8) {
   return out;
 }
 
-/* ---- Strength: logged lift sets (weight, reps, form quality, suggestion) ---- */
-const liftSetOut = (r) => ({ id: r.id, at: r.created_at, lift: r.lift,
-  weight: r.weight == null ? null : Number(r.weight), reps: r.reps, okReps: r.ok_reps,
-  avgSec: r.avg_sec == null ? null : Number(r.avg_sec),
-  suggestion: r.suggestion, nextWeight: r.next_weight == null ? null : Number(r.next_weight) });
+/* ---- Strength sets. The app works from a copy on the device (lib/liftLog.js)
+   and keeps the account in step with it through these calls. ---- */
+const liftCount = (s) => (Array.isArray(s.reps) ? s.reps.length : s.n ?? 0);
+const liftOut = (r) => ({
+  rid: r.id, lift: r.lift, ts: r.performed_at || r.created_at,
+  weightLb: r.weight == null ? null : Number(r.weight),
+  n: r.reps ?? 0, ok: r.ok_reps ?? r.reps ?? 0, good: r.good_reps ?? r.ok_reps ?? r.reps ?? 0,
+  source: r.source || "coach", reps: Array.isArray(r.details) ? r.details : null,
+});
+const liftIn = (s) => ({
+  lift: s.lift, weight: s.weightLb > 0 ? s.weightLb : null,
+  reps: liftCount(s), ok_reps: s.ok ?? liftCount(s), good_reps: s.good ?? s.ok ?? liftCount(s),
+  source: s.source || "coach", details: Array.isArray(s.reps) ? s.reps : null, performed_at: s.ts,
+});
+// the table (or one of its newer columns) isn't there: migration_add_lift_sets.sql hasn't been run
+const liftTableMissing = (e) => !!e && (e.code === "PGRST205" || e.code === "PGRST204" || e.code === "42P01" || e.code === "42703" || /schema cache|does not exist/i.test(e.message || ""));
 
-export async function fetchLiftSets(uid, lift, limit = 12) {
-  const { data, error } = await supabase.from("lift_sets").select("*")
-    .eq("user_id", uid).eq("lift", lift)
-    .order("created_at", { ascending: false }).limit(limit);
-  if (error) throw error;
-  return (data || []).map(liftSetOut);
+// Never throws. status: "ok" | "off" (database not updated yet) | "offline" (couldn't reach it)
+export async function fetchLiftSets(uid, limit = 500) {
+  try {
+    const { data, error } = await supabase.from("lift_sets").select("*").eq("user_id", uid)
+      .order("performed_at", { ascending: false }).limit(limit);
+    if (error) return { status: liftTableMissing(error) ? "off" : "offline", sets: [] };
+    return { status: "ok", sets: (data || []).map(liftOut) };
+  } catch { return { status: "offline", sets: [] }; }
 }
-
 export async function addLiftSet(uid, s) {
-  const { data, error } = await supabase.from("lift_sets").insert({
-    user_id: uid, lift: s.lift, weight: s.weight ?? null, reps: s.reps, ok_reps: s.okReps,
-    avg_sec: s.avgSec ?? null, suggestion: s.suggestion ?? null, next_weight: s.nextWeight ?? null,
-  }).select().single();
+  const { data, error } = await supabase.from("lift_sets").insert({ user_id: uid, ...liftIn(s) }).select().single();
   if (error) throw error;
-  return liftSetOut(data);
+  return liftOut(data);
+}
+export async function updateLiftSet(rid, s) {
+  const { error } = await supabase.from("lift_sets").update({ weight: s.weightLb > 0 ? s.weightLb : null, good_reps: s.good ?? null }).eq("id", rid);
+  if (error) throw error;
+}
+export async function deleteLiftSet(rid) {
+  const { error } = await supabase.from("lift_sets").delete().eq("id", rid);
+  if (error) throw error;
 }
 
 // Full-history reads used by "Export my data".
 export async function fetchAllLiftSets(uid) {
   const { data, error } = await supabase.from("lift_sets").select("*").eq("user_id", uid).order("created_at");
   if (error) throw error;
-  return (data || []).map(liftSetOut);
+  return (data || []).map(liftOut);
 }
 export async function fetchAllFood(uid) {
   const { data, error } = await supabase.from("food_log").select("*").eq("user_id", uid).order("date");
@@ -134,6 +151,14 @@ export async function fetchAllCardio(uid) {
   const { data, error } = await supabase.from("cardio_log").select("*").eq("user_id", uid).order("date");
   if (error) throw error;
   return (data || []).map((r) => ({ id: r.id, date: r.date, activity: r.activity, detail: r.detail, kcal: Number(r.kcal) }));
+}
+
+// Every cardio entry, newest first, for the Exercise tab's History page.
+export async function fetchCardioHistory(uid) {
+  const { data, error } = await supabase.from("cardio_log").select("*").eq("user_id", uid)
+    .order("date", { ascending: false }).order("created_at", { ascending: false });
+  if (error) throw error;
+  return (data || []).map((r) => ({ id: r.id, date: r.date, activity: r.activity, detail: r.detail, kcal: Number(r.kcal), createdAt: r.created_at || "" }));
 }
 
 /* ---- Goal sessions (see lib/sessions.js) ---- */

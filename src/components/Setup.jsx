@@ -4,6 +4,7 @@ import { supabase } from "../supabaseClient.js";
 import { C, FONT_DISPLAY, FONT_MONO, Card, Stat, Field, Label, Toggle, input, btnPrimary, btnGhost, rich } from "./ui.jsx";
 import { ACTIVITY, deriveTargets, COMMON_TIMEZONES, deviceTimezone } from "../lib/calc.js";
 import { fetchAllFood, fetchAllCardio, fetchWeighIns, fetchAllLiftSets, fetchFoodRange, fetchCardioRange } from "../lib/db.js";
+import { loadSets, clearSets } from "../lib/liftLog.js";
 import { activeSession, pastSessions, goalChanged, newSessionWindow, planNewSession, sessionSummary, sessionExport } from "../lib/sessions.js";
 import Legal from "./Legal.jsx";
 import { t, tOr, dateLocale, LANG_OPTIONS } from "../lib/i18n.js";
@@ -336,7 +337,8 @@ function AccountCard({ sessions = [] }) {
       // weights are in lb, heights in inches, treadmill speeds in mph — whatever the display setting
       const md = session.user.user_metadata || {};
       const preferences = { language: md.language ?? null, units: md.units ?? null };
-      downloadJson({ exported_at: new Date().toISOString(), email: session.user.email, preferences, profile, goalSessions: sessions, weighIns, food, cardio, liftSets },
+      // strength sets live on this device (see lib/liftLog.js), so they are added from here
+      downloadJson({ exported_at: new Date().toISOString(), email: session.user.email, preferences, profile, goalSessions: sessions, weighIns, food, cardio, liftSets, liftSetsOnThisDevice: loadSets() },
         `fitcut-export-${new Date().toISOString().slice(0, 10)}.json`);
       setBusyMsg({ ok: true, text: t("account.exported") });
     } catch (e) {
@@ -357,6 +359,7 @@ function AccountCard({ sessions = [] }) {
           : t("account.deleteFail") });
         return;
       }
+      clearSets();                     // strength sets kept on this device go too
       await supabase.auth.signOut();   // back to the sign-in screen; the account is gone
     } catch (e) {
       setBusyMsg({ ok: false, text: t("account.deleteFail") });

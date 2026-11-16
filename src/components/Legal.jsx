@@ -8,7 +8,7 @@ import { C, FONT_DISPLAY, Card, Toggle } from "./ui.jsx";
 // this app truly public (especially outside the US), have a professional
 // review them.
 export const CONTACT_EMAIL = "jeffzongxiyang@gmail.com";   // ← change to a real address you check
-const LAST_UPDATED = "2026-11-12";   // YYYY-MM-DD — shown in each language's own date format
+const LAST_UPDATED = "2026-11-16";   // YYYY-MM-DD — shown in each language's own date format
 // ────────────────────────────────────────────────────────────────────────────
 
 // The policy text itself lives in src/locales/legal.js (English + Chinese).

@@ -16,14 +16,16 @@ export const lbToKg = (lb) => lb * 0.453592;
 export const inToCm = (i) => i * 2.54;
 // Local calendar date (YYYY-MM-DD). Using UTC here would roll over to the next
 // day in the evening for western timezones and hide the current day's entries.
-function localDateInTz(tz) {
+function localDateInTz(tz, when = new Date()) {
   const opts = { year: "numeric", month: "2-digit", day: "2-digit" };
   if (tz) opts.timeZone = tz;
-  return new Intl.DateTimeFormat("en-CA", opts).format(new Date()); // YYYY-MM-DD
+  return new Intl.DateTimeFormat("en-CA", opts).format(when); // YYYY-MM-DD
 }
 let _tz = null;                                  // null = follow the device
 export function setTimezone(tz) { _tz = tz || null; }
 export const todayStr = () => localDateInTz(_tz);
+// The calendar day a moment falls on, in the same time zone "today" uses.
+export const dayOf = (when) => localDateInTz(_tz, new Date(when));
 export const deviceTimezone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; } };
 export const COMMON_TIMEZONES = [
   { label: "Pacific Time (US & Canada)", tz: "America/Los_Angeles" },
