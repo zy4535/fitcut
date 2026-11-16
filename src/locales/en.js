@@ -371,7 +371,6 @@ export default {
   "hist.counted": "{n} reps counted",
   "hist.confirm": "Delete?",
   "hist.delAria": "Delete {what}",
-  "hist.more": "Show {n} more",
   // Lift coach: bar calibration problems
   "co.cal.small": "Those dots are too close together. Put the white dot on the plate's edge.",
   "co.cal.edge": "The plate is too close to the edge of the picture. Move the phone so there is room around the whole plate.",
@@ -417,4 +416,12 @@ export default {
   "hist.whereOff": "Strength sets are on this device only until the database is updated (run migration_add_lift_sets.sql in Supabase).",
   "lifts.ohp": "Overhead press", "lifts.row": "Barbell row", "lifts.rdl": "Romanian deadlift", "lifts.hipThrust": "Hip thrust",
   "lifts.pulldown": "Lat pulldown", "lifts.legPress": "Leg press", "lifts.dbPress": "Dumbbell press", "lifts.dbCurl": "Dumbbell curl",
+  // History: tabs by age, pages under Earlier
+  "hist.tab.today": "Today", "hist.tab.week": "Past week", "hist.tab.earlier": "Earlier",
+  "hist.showLabel": "Show",
+  "hist.none.today": "Nothing logged today.",
+  "hist.none.week": "Nothing logged in the 7 days before today.",
+  "hist.none.earlier": "Nothing older than a week.",
+  "hist.page": "Page {n} of {total}",
+  "hist.newer": "Newer", "hist.older": "Older",
 };

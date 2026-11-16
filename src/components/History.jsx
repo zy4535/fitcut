@@ -1,20 +1,24 @@
 // History.jsx — everything logged in the Exercise tab, newest first: cardio and
 // strength sets. Each entry can be deleted; the first tap asks, the second
 // deletes. A set can also be typed in here (no camera) to get next-set advice.
+// Three tabs keep it short: Today, Past week (the 7 days before today) and
+// Earlier, which is shown ten entries to a page.
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { HeartPulse, Dumbbell, Trash2, PencilLine, X } from "lucide-react";
+import { HeartPulse, Dumbbell, Trash2, PencilLine, X, ChevronLeft, ChevronRight } from "lucide-react";
 import { C, FONT_DISPLAY, FONT_NUM, FONT_MONO, Card, Toggle, Empty, Field, Label, input, btnGhost, btnPrimary, iconBtn } from "./ui.jsx";
 import { t, shortDate, dateLocale } from "../lib/i18n.js";
 import { usePrefs } from "../lib/prefs.js";
 import { fetchCardioHistory } from "../lib/db.js";
 import { dayOf, todayStr } from "../lib/calc.js";
+import { addDays } from "../lib/sessions.js";
 import { showCardioActivity, showCardioDetail } from "../lib/display.js";
 import { loadSets, addSet, removeSet, repCount, goodReps, lastSet, syncSets, liftSyncStatus } from "../lib/liftLog.js";
 import { COACHED, MORE_LIFTS, liftLabel } from "../lib/lifts.js";
 import { isMetric, wIn, wOut, wUnit } from "../lib/units.js";
 import { NextSet, setLine } from "./LiftExtras.jsx";
 
-const PAGE = 40;
+const WEEK_DAYS = 7;     // "Past week" = the 7 days before today
+const PER_PAGE = 10;     // entries per page under "Earlier"
 
 function dayTitle(iso, today) {
   if (iso === today) return t("hist.today");
@@ -90,7 +94,8 @@ export default function History({ uid, delCardio }) {
   const [sets, setSets] = useState(() => loadSets());
   const [err, setErr] = useState("");
   const [show, setShow] = useState("all");
-  const [limit, setLimit] = useState(PAGE);
+  const [range, setRange] = useState("today");      // "today" | "week" | "earlier"
+  const [page, setPage] = useState(0);              // page within "earlier"
   const [armed, setArmed] = useState(null);         // key of the row waiting for a second tap
   const armTimer = useRef(0);
   const [logging, setLogging] = useState(false);    // the type-it-in form is open
@@ -131,7 +136,15 @@ export default function History({ uid, delCardio }) {
     catch { setCardio(before); setErr(t("hist.delErr")); }
   }
 
-  const shown = rows.slice(0, limit);
+  // split by age. Anything dated today or later (time-zone edge) counts as today.
+  const weekStart = addDays(today, -WEEK_DAYS);
+  const bucket = (r) => (r.date >= today ? "today" : r.date >= weekStart ? "week" : "earlier");
+  const count = { today: 0, week: 0, earlier: 0 };
+  for (const r of rows) count[bucket(r)]++;
+  const inRange = rows.filter((r) => bucket(r) === range);
+  const pages = Math.max(1, Math.ceil(inRange.length / PER_PAGE));
+  const pageNow = Math.min(page, pages - 1);          // stays valid after deletes
+  const shown = range === "earlier" ? inRange.slice(pageNow * PER_PAGE, (pageNow + 1) * PER_PAGE) : inRange;
   const groups = [];
   for (const r of shown) {
     if (!groups.length || groups[groups.length - 1].date !== r.date) groups.push({ date: r.date, items: [] });
@@ -143,15 +156,27 @@ export default function History({ uid, delCardio }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {logging
-        ? <ManualLog sets={sets} onSaved={setSets} onClose={() => setLogging(false)} />
+        ? <ManualLog sets={sets} onSaved={(next) => { setSets(next); setRange("today"); }} onClose={() => setLogging(false)} />
         : (
           <button onClick={() => setLogging(true)} style={{ ...btnGhost, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
             <PencilLine size={15} /> {t("hist.logBtn")}
           </button>
         )}
 
-      <Toggle value={show} onChange={(v) => { setShow(v); setLimit(PAGE); }}
-        options={[["all", t("hist.all")], ["cardio", t("ex.cardio")], ["strength", t("ex.strength")]]} />
+      <Toggle value={range} onChange={(v) => { setRange(v); setPage(0); setArmed(null); }}
+        options={["today", "week", "earlier"].map((k) => [k, (
+          <>{t("hist.tab." + k)}{!loading && count[k] > 0 && <span style={{ marginLeft: 6, fontWeight: 500, opacity: 0.6 }}>{count[k]}</span>}</>
+        )])} />
+
+      <div role="group" aria-label={t("hist.showLabel")} style={{ display: "flex", gap: 6 }}>
+        {[["all", t("hist.all")], ["cardio", t("ex.cardio")], ["strength", t("ex.strength")]].map(([k, label]) => (
+          <button key={k} onClick={() => { setShow(k); setPage(0); }} aria-pressed={show === k} style={{
+            padding: "6px 13px", borderRadius: 99, cursor: "pointer", fontSize: 12.5, fontWeight: 600,
+            border: `1px solid ${show === k ? "rgba(61,214,196,0.55)" : "rgba(255,255,255,0.1)"}`,
+            background: show === k ? "rgba(61,214,196,0.12)" : "transparent", color: show === k ? C.teal : C.muted,
+          }}>{label}</button>
+        ))}
+      </div>
 
       {err && <div role="alert" style={{ fontSize: 12.5, color: C.over }}>{err}</div>}
       {loading && show !== "strength" && <div style={{ fontSize: 12.5, color: C.faint }}>{t("hist.loading")}</div>}
@@ -159,6 +184,10 @@ export default function History({ uid, delCardio }) {
       {nothing && (
         <Empty title={t("hist.emptyTitle")}
           body={show === "cardio" ? t("hist.emptyCardio") : show === "strength" ? t("hist.emptyStrength") : t("hist.emptyAll")} />
+      )}
+
+      {!loading && !nothing && inRange.length === 0 && (
+        <div style={{ fontSize: 13, color: C.muted, textAlign: "center", padding: "22px 0" }}>{t("hist.none." + range)}</div>
       )}
 
       {groups.map((g) => (
@@ -210,8 +239,18 @@ export default function History({ uid, delCardio }) {
         </Card>
       ))}
 
-      {rows.length > limit && (
-        <button onClick={() => setLimit((n) => n + PAGE)} style={btnGhost}>{t("hist.more", { n: rows.length - limit })}</button>
+      {range === "earlier" && pages > 1 && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          <button onClick={() => { setPage(pageNow - 1); setArmed(null); }} disabled={pageNow === 0}
+            style={{ ...btnGhost, width: "auto", padding: "9px 14px", display: "flex", alignItems: "center", gap: 4, opacity: pageNow === 0 ? 0.4 : 1, cursor: pageNow === 0 ? "default" : "pointer" }}>
+            <ChevronLeft size={15} /> {t("hist.newer")}
+          </button>
+          <span data-page style={{ fontSize: 12.5, color: C.muted }}>{t("hist.page", { n: pageNow + 1, total: pages })}</span>
+          <button onClick={() => { setPage(pageNow + 1); setArmed(null); }} disabled={pageNow >= pages - 1}
+            style={{ ...btnGhost, width: "auto", padding: "9px 14px", display: "flex", alignItems: "center", gap: 4, opacity: pageNow >= pages - 1 ? 0.4 : 1, cursor: pageNow >= pages - 1 ? "default" : "pointer" }}>
+            {t("hist.older")} <ChevronRight size={15} />
+          </button>
+        </div>
       )}
       {!nothing && show !== "cardio" && sets.length > 0 && (
         <div data-sync={sync} style={{ fontSize: 11.5, color: sync === "off" ? C.warn : C.faint, lineHeight: 1.5, textAlign: "center" }}>

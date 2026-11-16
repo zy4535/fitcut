@@ -217,7 +217,7 @@ A goal session is one stretch of working toward one goal: a start date and start
 
 ## Exercise tab: lift coach, history, next-set suggestions
 
-**History** (Exercise → History) lists every cardio entry and strength set, newest first, with a filter for All / Cardio / Strength. The bin icon asks first ("Delete?") and deletes on the second tap.
+**History** (Exercise → History) lists every cardio entry and strength set, newest first, in three tabs so it never gets long: **Today**, **Past week** (the 7 days before today) and **Earlier** (everything older, ten entries to a page with Newer / Older buttons). Each tab shows how many entries it holds, and the All / Cardio / Strength chips filter within it. The bin icon asks first ("Delete?") and deletes on the second tap. The two numbers are `WEEK_DAYS` and `PER_PAGE` at the top of `src/components/History.jsx`.
 
 - Cardio comes from the account (`cardio_log`). Deleting a cardio entry from today also updates the Today screen.
 - Strength sets are saved to the account too (`lift_sets`), so they are the same on every device. The app works from a copy on the device and syncs in the background (`src/lib/liftLog.js`): a set logged with no signal is kept on the phone and sent the next time the app can reach the account, and a delete made offline is retried the same way.

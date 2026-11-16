@@ -371,7 +371,6 @@ export default {
   "hist.counted": "共计 {n} 次",
   "hist.confirm": "删除？",
   "hist.delAria": "删除{what}",
-  "hist.more": "再显示 {n} 条",
   // Lift coach: bar calibration problems
   "co.cal.small": "两个点离得太近了。请把白点放在杠铃片的边缘。",
   "co.cal.edge": "杠铃片离画面边缘太近。请移动手机，让整片杠铃片四周都留出空间。",
@@ -417,4 +416,12 @@ export default {
   "hist.whereOff": "在数据库更新之前，力量训练记录仅保存在这台设备上（请在 Supabase 中运行 migration_add_lift_sets.sql）。",
   "lifts.ohp": "杠铃推举", "lifts.row": "杠铃划船", "lifts.rdl": "罗马尼亚硬拉", "lifts.hipThrust": "臀推",
   "lifts.pulldown": "高位下拉", "lifts.legPress": "腿举", "lifts.dbPress": "哑铃卧推", "lifts.dbCurl": "哑铃弯举",
+  // History: tabs by age, pages under Earlier
+  "hist.tab.today": "今天", "hist.tab.week": "近 7 天", "hist.tab.earlier": "更早",
+  "hist.showLabel": "显示",
+  "hist.none.today": "今天还没有记录。",
+  "hist.none.week": "今天之前的 7 天内没有记录。",
+  "hist.none.earlier": "没有一周以前的记录。",
+  "hist.page": "第 {n} / {total} 页",
+  "hist.newer": "较新", "hist.older": "较早",
 };
