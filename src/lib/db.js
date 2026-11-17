@@ -110,7 +110,7 @@ const liftIn = (s) => ({
   reps: liftCount(s), ok_reps: s.ok ?? liftCount(s), good_reps: s.good ?? s.ok ?? liftCount(s),
   source: s.source || "coach", details: Array.isArray(s.reps) ? s.reps : null, performed_at: s.ts,
 });
-// the table (or one of its newer columns) isn't there: migration_add_lift_sets.sql hasn't been run
+// a table (or one of its newer columns) isn't there: its migration hasn't been run
 const liftTableMissing = (e) => !!e && (e.code === "PGRST205" || e.code === "PGRST204" || e.code === "42P01" || e.code === "42703" || /schema cache|does not exist/i.test(e.message || ""));
 
 // Never throws. status: "ok" | "off" (database not updated yet) | "offline" (couldn't reach it)
@@ -179,13 +179,16 @@ const sessionIn = (s) => {
 
 // { available, sessions }. available is false when the goal_sessions table has
 // not been created yet (migration_add_goal_sessions.sql) — the app then behaves
-// as it did before sessions existed instead of failing to load.
+// as it did before sessions existed instead of failing to load. Any other
+// failure (no signal, server hiccup) throws like every other read, so a passing
+// glitch can't make the app think sessions are switched off.
 export async function fetchGoalSessions(uid) {
-  try {
-    const { data, error } = await supabase.from("goal_sessions").select("*").eq("user_id", uid).order("start_date");
-    if (error) return { available: false, sessions: [] };
-    return { available: true, sessions: (data || []).map(sessionOut) };
-  } catch { return { available: false, sessions: [] }; }
+  const { data, error, status } = await supabase.from("goal_sessions").select("*").eq("user_id", uid).order("start_date");
+  if (error) {
+    if (status === 404 || liftTableMissing(error)) return { available: false, sessions: [] };
+    throw error;
+  }
+  return { available: true, sessions: (data || []).map(sessionOut) };
 }
 export async function createGoalSession(uid, s) {
   const { data, error } = await supabase.from("goal_sessions").insert({ user_id: uid, ...sessionIn(s) }).select().single();
@@ -196,6 +199,11 @@ export async function updateGoalSession(id, patch) {
   const { data, error } = await supabase.from("goal_sessions").update(sessionIn(patch)).eq("id", id).select().single();
   if (error) throw error;
   return sessionOut(data);
+}
+
+export async function deleteGoalSession(id) {
+  const { error } = await supabase.from("goal_sessions").delete().eq("id", id);
+  if (error) throw error;
 }
 
 // Date-range reads used by a session export (to = null means "up to now").

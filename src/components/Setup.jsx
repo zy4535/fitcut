@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ExternalLink, Download, Trash2, Check, LogOut } from "lucide-react";
+import { AlertTriangle, ExternalLink, Download, Trash2, Check, LogOut, Pencil } from "lucide-react";
 import { supabase } from "../supabaseClient.js";
 import { C, FONT_DISPLAY, FONT_MONO, Card, Stat, Field, Label, Toggle, input, btnPrimary, btnGhost, rich } from "./ui.jsx";
 import { ACTIVITY, deriveTargets, COMMON_TIMEZONES, deviceTimezone } from "../lib/calc.js";
 import { fetchAllFood, fetchAllCardio, fetchWeighIns, fetchAllLiftSets, fetchFoodRange, fetchCardioRange } from "../lib/db.js";
 import { loadSets, clearSets } from "../lib/liftLog.js";
-import { activeSession, pastSessions, goalChanged, newSessionWindow, planNewSession, sessionSummary, sessionExport } from "../lib/sessions.js";
+import { activeSession, pastSessions, previousSession, editWindow, planEditSession, goalChanged, newSessionWindow, planNewSession, sessionSummary, sessionExport } from "../lib/sessions.js";
 import Legal from "./Legal.jsx";
 import { t, tOr, dateLocale, LANG_OPTIONS } from "../lib/i18n.js";
 import { usePrefs, choosePref } from "../lib/prefs.js";
@@ -33,13 +33,15 @@ function downloadJson(obj, filename) {
   URL.revokeObjectURL(a.href);
 }
 
-export default function Setup({ profile, save, latestWeighIn, targets, sessionsOn = false, sessions = [], weighIns = [], today, uid, email }) {
+export default function Setup({ profile, save, editGoal, deleteGoal, latestWeighIn, targets, sessionsOn = false, sessions = [], weighIns = [], today, uid, email }) {
   const [f, setF] = useState(() => {
     const base = profile ?? {
       mode: "cut", sex: "male", age: "", heightIn: "", currentWeight: "", activity: "light",
       goalWeight: "", goalDate: "", startWeight: "", override: false, timezone: deviceTimezone(),
     };
-    return { ...base, txt: boxes(base) };
+    // a profile without a goal (it was deleted) leaves the goal boxes empty
+    const clean = { ...base, goalWeight: base.goalWeight ?? "", goalDate: base.goalDate ?? "" };
+    return { ...clean, txt: boxes(clean) };
   });
   const { lang, units } = usePrefs();
   const shownUnits = useRef(units);
@@ -63,11 +65,23 @@ export default function Setup({ profile, save, latestWeighIn, targets, sessionsO
   const [ask, setAsk] = useState(null);            // null | "auto" (goal changed) | "manual" (asked for it)
   const [startOn, setStartOn] = useState(today);
   const [savedAt, setSavedAt] = useState(0);       // shows "Goal saved" briefly
+  const [goalMsg, setGoalMsg] = useState("");      // result of editing / deleting the saved goal
+  const hasGoal = !!profile && profile.goalWeight != null && !!profile.goalDate;
+  // The saved goal was edited or deleted from its card: bring the form below into
+  // line, so a later Save doesn't put the old numbers back.
+  const goalChangedTo = (g, msg) => {
+    setF((cur) => {
+      const next = { ...cur, goalWeight: g ? g.goalWeight : "", goalDate: g ? g.goalDate : "", startWeight: g ? g.startWeight : cur.startWeight, mode: g?.mode || cur.mode };
+      return { ...next, txt: { ...cur.txt, goal: showW(next.goalWeight) } };
+    });
+    setAsk(null); setGoalMsg(msg);
+  };
 
   const doSave = async (opts) => {
     if (!ready || busy) return;
     setBusy(true); setErr(null);
     try {
+      setGoalMsg("");
       await save({ mode: f.mode, sex: f.sex, age: +f.age, heightIn: +f.heightIn, currentWeight: +f.currentWeight,
         activity: f.activity, goalWeight: +f.goalWeight, goalDate: f.goalDate, override: !!f.override,
         timezone: f.timezone || null,
@@ -105,7 +119,12 @@ export default function Setup({ profile, save, latestWeighIn, targets, sessionsO
         <div style={{ fontSize: 11, color: C.faint, marginTop: 8, lineHeight: 1.5 }}>{t("prefs.note")}</div>
       </Card>
 
-      {profile && <SavedGoalCard profile={profile} latestWeighIn={latestWeighIn} targets={targets} session={current} />}
+      {hasGoal && <SavedGoalCard {...{ profile, latestWeighIn, targets, session: current, sessions: sessionsOn ? sessions : [], weighIns, today, editGoal, deleteGoal, onChanged: goalChangedTo }} />}
+      {goalMsg && (
+        <div className="fc-pop" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 12.5, color: C.good, textAlign: "center", lineHeight: 1.5 }}>
+          <Check size={14} style={{ flexShrink: 0 }} /> {goalMsg}
+        </div>
+      )}
 
       <Card>
         <Label>{t("setup.goalType")}</Label>
@@ -217,8 +236,13 @@ export default function Setup({ profile, save, latestWeighIn, targets, sessionsO
 
 /* The saved plan, as it stands today. Start weight + saved date are frozen at
    save time; current weight, pounds to go, budget, and pace track the latest
-   weigh-in — identical math to the Today page. */
-function SavedGoalCard({ profile, latestWeighIn, targets, session }) {
+   weigh-in — identical math to the Today page.
+   "Edit goal" changes the goal in progress in place (it never starts a new
+   session); "Delete goal" removes it, or goes back to the previous one. */
+function SavedGoalCard({ profile, latestWeighIn, targets, session, sessions = [], weighIns = [], today, editGoal, deleteGoal, onChanged }) {
+  const [panel, setPanel] = useState(null);          // null | "edit" | "delete"
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   const bulk = (profile.mode || "cut") === "bulk";
   const current = latestWeighIn ?? profile.currentWeight;
   const start = session?.startWeight ?? profile.startWeight ?? profile.currentWeight;
@@ -228,6 +252,48 @@ function SavedGoalCard({ profile, latestWeighIn, targets, session }) {
     : null;
   const fmt = (lb) => wOut(lb).toString();
   const wu = wUnit(), kcal = t("u.kcal");
+  const before = previousSession(sessions);
+  const win = editWindow(sessions, today);
+
+  // edit form: weights are shown in the person's units; an untouched box keeps the stored value exactly
+  const [e, setE] = useState(null);
+  const openEdit = () => {
+    setE({ startDate: session?.startDate || "", startTxt: showW(start), goalTxt: showW(profile.goalWeight), goalDate: profile.goalDate, fromWeighIn: false });
+    setErr(""); setPanel("edit");
+  };
+  const pickStart = (v) => {
+    // a weigh-in on the new start day is the natural start weight
+    const onDay = weighIns.filter((w) => w.date === v).at(-1);
+    setE((cur) => ({ ...cur, startDate: v, startTxt: onDay ? showW(onDay.weight) : cur.startTxt, fromWeighIn: !!onDay }));
+  };
+  const stored = (txt, orig) => (txt === showW(orig) ? Number(orig) : wIn(+txt));
+  const run = async (work) => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try { await work(); setPanel(null); }
+    catch { setErr(t("goal.err")); }
+    finally { setBusy(false); }
+  };
+  const saveEdit = () => {
+    const onDay = e.fromWeighIn ? weighIns.filter((w) => w.date === e.startDate).at(-1) : null;
+    const edit = {
+      startDate: e.startDate, goalDate: e.goalDate,
+      startWeight: onDay && e.startTxt === showW(onDay.weight) ? onDay.weight : stored(e.startTxt, start),
+      goalWeight: stored(e.goalTxt, profile.goalWeight),
+    };
+    const plan = planEditSession({ sessions, weighIns, edit, today });
+    if (!plan.ok) {
+      setErr(plan.error === "start" ? t("goal.err.start", { min: plan.min ? fmtDay(plan.min) : "", max: fmtDay(plan.max) }) : t("goal.err.fields"));
+      return;
+    }
+    run(async () => { await editGoal(edit); onChanged({ ...plan.profile, mode: profile.mode }, t("goal.updated")); });
+  };
+  const remove = (reopen) => run(async () => {
+    await deleteGoal({ reopen });
+    if (reopen) onChanged({ goalWeight: before.goalWeight, goalDate: before.goalDate, startWeight: before.startWeight, mode: before.mode }, t("goal.reopened"));
+    else onChanged(null, t("goal.deleted"));
+  });
+  const small = { ...btnGhost, flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 10px", fontSize: 13 };
 
   return (
     <Card>
@@ -252,6 +318,62 @@ function SavedGoalCard({ profile, latestWeighIn, targets, session }) {
       <div style={{ fontSize: 11, color: C.faint, marginTop: 10, lineHeight: 1.5 }}>
         {t("saved.note")}
       </div>
+
+      {panel === null && (
+        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+          <button onClick={openEdit} style={small}><Pencil size={14} /> {t("goal.edit")}</button>
+          <button onClick={() => { setErr(""); setPanel("delete"); }} style={{ ...small, color: C.over }}><Trash2 size={14} /> {t("goal.delete")}</button>
+        </div>
+      )}
+
+      {panel === "edit" && e && (
+        <div className="fc-pop" data-panel="edit" style={{ marginTop: 12, paddingTop: 14, borderTop: `1px solid ${C.border}` }}>
+          <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 15, color: C.text, marginBottom: 4 }}>{t("goal.editTitle")}</div>
+          <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.55, marginBottom: 12 }}>{t("goal.editNote")}</div>
+          {session && (
+            <div style={{ marginBottom: 12 }}>
+              <Label>{t("goal.startDate")}</Label>
+              <input type="date" aria-label={t("goal.startDate")} value={e.startDate} min={win.min || undefined} max={win.max} onChange={(ev) => ev.target.value && pickStart(ev.target.value)} style={input} />
+              {before && e.startDate !== session.startDate && (
+                <div style={{ fontSize: 11, color: C.faint, marginTop: 6, lineHeight: 1.5 }}>{t("goal.prevMoves", { date: fmtDay(e.startDate) })}</div>
+              )}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            <Field label={t("goal.startWeight", { wu })} value={e.startTxt} onChange={(v) => setE({ ...e, startTxt: v, fromWeighIn: false })} />
+            <Field label={t("setup.goal", { wu })} value={e.goalTxt} onChange={(v) => setE({ ...e, goalTxt: v })} />
+          </div>
+          {e.fromWeighIn && <div style={{ fontSize: 11, color: C.faint, marginTop: 6, lineHeight: 1.5 }}>{t("goal.fromWeighIn")}</div>}
+          <div style={{ margin: "12px 0" }}>
+            <Label>{t("setup.date")}</Label>
+            <input type="date" aria-label={t("setup.date")} value={e.goalDate} onChange={(ev) => setE({ ...e, goalDate: ev.target.value })} style={input} />
+          </div>
+          {err && <div role="alert" style={{ fontSize: 12, color: C.over, lineHeight: 1.5, marginBottom: 10 }}>{err}</div>}
+          <button onClick={saveEdit} style={{ ...btnPrimary, opacity: busy ? 0.5 : 1 }}>{busy ? t("setup.saving") : t("goal.saveEdit")}</button>
+          <button onClick={() => setPanel(null)} style={{ display: "block", width: "100%", marginTop: 6, padding: 8, background: "transparent", border: "none", color: C.muted, fontSize: 13, cursor: "pointer" }}>{t("common.cancel")}</button>
+        </div>
+      )}
+
+      {panel === "delete" && (
+        <div className="fc-pop" data-panel="delete" style={{ marginTop: 12, paddingTop: 14, borderTop: `1px solid ${C.border}` }}>
+          <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 15, color: C.text, marginBottom: 4 }}>{t("goal.delTitle")}</div>
+          <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.6, marginBottom: 12 }}>{t("goal.delBody")}</div>
+          {err && <div role="alert" style={{ fontSize: 12, color: C.over, lineHeight: 1.5, marginBottom: 10 }}>{err}</div>}
+          <button onClick={() => remove(false)} disabled={busy}
+            style={{ width: "100%", padding: "12px 16px", borderRadius: 13, border: `1px solid ${C.over}`, background: "rgba(255,107,94,0.12)", color: C.over, fontSize: 14, fontWeight: 700, cursor: "pointer", opacity: busy ? 0.5 : 1 }}>
+            {busy ? t("setup.saving") : t("goal.delConfirm")}
+          </button>
+          {before && (
+            <>
+              <button onClick={() => remove(true)} disabled={busy} style={{ ...btnGhost, width: "100%", marginTop: 8, opacity: busy ? 0.5 : 1 }}>
+                {t("goal.delReopen", { range: `${fmtDay(before.startDate)} – ${fmtDay(before.endDate)}` })}
+              </button>
+              <div style={{ fontSize: 11, color: C.faint, marginTop: 6, lineHeight: 1.5 }}>{t("goal.delReopenNote")}</div>
+            </>
+          )}
+          <button onClick={() => setPanel(null)} style={{ display: "block", width: "100%", marginTop: 6, padding: 8, background: "transparent", border: "none", color: C.muted, fontSize: 13, cursor: "pointer" }}>{t("common.cancel")}</button>
+        </div>
+      )}
     </Card>
   );
 }

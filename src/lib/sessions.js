@@ -56,6 +56,42 @@ export function planNewSession({ active, weighIns, form, startDate }) {
   };
 }
 
+// The session that finished most recently (the one before the session in progress), or null.
+export const previousSession = (sessions) => pastSessions(sessions)[0] || null;
+
+// The earliest and latest day the session in progress may be moved to start on:
+// after the previous session began, and not in the future.
+export function editWindow(sessions, today) {
+  const before = previousSession(sessions);
+  return { min: before ? addDays(before.startDate, 1) : null, max: today };
+}
+
+// Work out an edit to the goal in progress (start date, start weight, goal weight,
+// target date). Nothing is saved here, and no new session is started.
+//   patch   -> changes to the session in progress (null when there are no sessions)
+//   prev    -> { id, patch } for the previous session when the start date moved, so
+//              the two stay back to back (it ends the day before this one starts)
+//   profile -> the goal fields to store on the profile
+// { ok: false, error: "fields" | "start" } when the edit can't be applied.
+export function planEditSession({ sessions, weighIns, edit, today }) {
+  const startWeight = Number(edit.startWeight), goalWeight = Number(edit.goalWeight);
+  if (!(startWeight > 0) || !(goalWeight > 0) || !edit.goalDate) return { ok: false, error: "fields" };
+  const profile = { startWeight, goalWeight, goalDate: edit.goalDate };
+  const active = activeSession(sessions);
+  if (!active) return { ok: true, patch: null, prev: null, profile };
+  const startDate = edit.startDate || active.startDate;
+  const win = editWindow(sessions, today);
+  if (startDate > win.max || (win.min && startDate < win.min)) return { ok: false, error: "start", min: win.min, max: win.max };
+  let prev = null;
+  const before = previousSession(sessions);
+  if (before && startDate !== active.startDate) {
+    const endDate = addDays(startDate, -1);
+    const last = weighIns.filter((w) => w.date >= before.startDate && w.date <= endDate).at(-1);
+    prev = { id: before.id, patch: { endDate, endWeight: last ? last.weight : before.startWeight } };
+  }
+  return { ok: true, patch: { startDate, startWeight, goalWeight, goalDate: edit.goalDate }, prev, profile };
+}
+
 // First time the feature is switched on for someone who already has a goal:
 // everything so far becomes one session in progress, so nothing looks different.
 export function planBackfill({ profile, weighIns, today }) {
