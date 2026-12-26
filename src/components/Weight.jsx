@@ -3,9 +3,11 @@ import { C, FONT_MONO, FONT_NUM, Card, Stat, Label, input, btnPrimary, Empty } f
 import { todayStr } from "../lib/calc.js";
 import { t, shortDate } from "../lib/i18n.js";
 import { wOut, wIn, wUnit } from "../lib/units.js";
+import { weightTrend } from "../lib/maintenance.js";
+import MaintenanceCard from "./Maintenance.jsx";
 
 // weighIns = the weigh-ins of the goal session in progress (all of them if sessions are off)
-export default function Weight({ weighIns, profile, addWeigh, session = null, hasPast = false }) {
+export default function Weight({ weighIns, profile, addWeigh, session = null, hasPast = false, maintenance = null, formula = 0 }) {
   const [w, setW] = useState("");
   const [date, setDate] = useState(todayStr());
   const bulk = profile?.mode === "bulk";
@@ -55,6 +57,8 @@ export default function Weight({ weighIns, profile, addWeigh, session = null, ha
         </Card>
       )}
 
+      {maintenance && formula > 0 && <MaintenanceCard m={maintenance} formula={formula} />}
+
       {weighIns.length === 0 && <Empty title={t("weight.empty.title")} body={t("weight.empty.body")} />}
     </div>
   );
@@ -66,6 +70,8 @@ function TrendChart({ data, goal, bulk }) {
   const selIdx = Math.min(sel, data.length - 1);            // stays valid as new points arrive
   const W = 320, H = 120, pad = 12;
   const ws = data.map((d) => d.weight);
+  // enough points for smoothing to mean something: the trend leads and the raw line steps back
+  const trend = data.length >= 5 ? weightTrend(data) : null;
   const all = goal != null ? [...ws, goal] : ws;
   const min = Math.min(...all), max = Math.max(...all), span = max - min || 1;
   const x = (i) => pad + (i / Math.max(1, data.length - 1)) * (W - 2 * pad);
@@ -109,7 +115,9 @@ function TrendChart({ data, goal, bulk }) {
           </>
         )}
         <path className="fc-late" d={area} fill="url(#wtFill)" />
-        <path className="fc-draw" pathLength="1" d={path} fill="none" stroke="url(#wtLine)" strokeWidth="2.8" strokeLinejoin="round" strokeLinecap="round"
+        {trend && <path className="fc-late" d={path} fill="none" stroke={C.teal} strokeWidth="1.2" opacity="0.4" strokeLinejoin="round" />}
+        <path className="fc-draw" pathLength="1" fill="none" stroke="url(#wtLine)" strokeWidth="2.8" strokeLinejoin="round" strokeLinecap="round"
+          d={trend ? trend.map((v, i) => `${i ? "L" : "M"} ${x(i)} ${y(v)}`).join(" ") : path}
           style={{ filter: "drop-shadow(0 3px 8px rgba(61,214,196,0.45))" }} />
         {/* selected-point crosshair */}
         <line x1={x(selIdx)} x2={x(selIdx)} y1={pad - 2} y2={H - pad + 2} stroke="rgba(255,255,255,0.16)" strokeWidth="1" strokeDasharray="2 3" />
@@ -130,6 +138,12 @@ function TrendChart({ data, goal, bulk }) {
           {chg == null ? t("weight.first") : t("weight.vsPrev", { arrow: chg >= 0 ? "▲" : "▼", n: wOut(Math.abs(chg)) })}
         </span>
       </div>
+      {trend && (
+        <div data-trend style={{ fontSize: 13, color: C.muted, marginTop: 10, lineHeight: 1.5 }}>
+          {t("weight.trend")} <b style={{ fontFamily: FONT_NUM, fontSize: 18, fontWeight: 600, color: C.mint }}>{wOut(trend[selIdx])} {wUnit()}</b>
+          <span style={{ display: "block", fontSize: 11.5, color: C.faint }}>{t("weight.trendNote")}</span>
+        </div>
+      )}
       <div style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>{t("weight.tapHint")}</div>
     </div>
   );

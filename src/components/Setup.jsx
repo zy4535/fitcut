@@ -3,8 +3,10 @@ import { AlertTriangle, ExternalLink, Download, Trash2, Check, LogOut, Pencil } 
 import { supabase } from "../supabaseClient.js";
 import { C, FONT_DISPLAY, FONT_MONO, Card, Stat, Field, Label, Toggle, input, btnPrimary, btnGhost, rich } from "./ui.jsx";
 import { ACTIVITY, deriveTargets, COMMON_TIMEZONES, deviceTimezone } from "../lib/calc.js";
-import { fetchAllFood, fetchAllCardio, fetchWeighIns, fetchAllLiftSets, fetchFoodRange, fetchCardioRange } from "../lib/db.js";
+import { fetchAllFood, fetchAllCardio, fetchWeighIns, fetchAllLiftSets, fetchFoodRange, fetchCardioRange, fetchAllWater, fetchSavedMeals, fetchRoutines, fetchReminders } from "../lib/db.js";
 import { loadSets, clearSets } from "../lib/liftLog.js";
+import RemindersCard from "./Reminders.jsx";
+import { turnOff } from "../lib/push.js";
 import { activeSession, pastSessions, previousSession, editWindow, planEditSession, goalChanged, newSessionWindow, planNewSession, sessionSummary, sessionExport } from "../lib/sessions.js";
 import Legal from "./Legal.jsx";
 import { t, tOr, dateLocale, LANG_OPTIONS } from "../lib/i18n.js";
@@ -33,7 +35,7 @@ function downloadJson(obj, filename) {
   URL.revokeObjectURL(a.href);
 }
 
-export default function Setup({ profile, save, editGoal, deleteGoal, latestWeighIn, targets, sessionsOn = false, sessions = [], weighIns = [], today, uid, email }) {
+export default function Setup({ profile, save, editGoal, deleteGoal, latestWeighIn, targets, measured = null, extrasOn = true, routinesOn = true, sessionsOn = false, sessions = [], weighIns = [], today, uid, email }) {
   const [f, setF] = useState(() => {
     const base = profile ?? {
       mode: "cut", sex: "male", age: "", heightIn: "", currentWeight: "", activity: "light",
@@ -105,7 +107,7 @@ export default function Setup({ profile, save, editGoal, deleteGoal, latestWeigh
   // estimate drift upward every day as if no weight had been lost.
   const preview = ready ? deriveTargets({ mode: f.mode, sex: f.sex, age: +f.age, heightIn: +f.heightIn,
     currentWeight: +f.currentWeight, activity: f.activity, goalWeight: +f.goalWeight, goalDate: f.goalDate,
-    override: f.override }, latestWeighIn ?? null) : null;
+    override: f.override }, latestWeighIn ?? null, measured) : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -117,6 +119,8 @@ export default function Setup({ profile, save, editGoal, deleteGoal, latestWeigh
           <Toggle value={units} onChange={(v) => choosePref("units", v)} options={[["imperial", t("prefs.imperial")], ["metric", t("prefs.metric")]]} />
         </div>
         <div style={{ fontSize: 11, color: C.faint, marginTop: 8, lineHeight: 1.5 }}>{t("prefs.note")}</div>
+        {!extrasOn && <div style={{ fontSize: 11.5, color: C.warn, marginTop: 8, lineHeight: 1.5 }}>{t("prefs.extrasOff")}</div>}
+        {!routinesOn && <div style={{ fontSize: 11.5, color: C.warn, marginTop: 8, lineHeight: 1.5 }}>{t("wo.off")}</div>}
       </Card>
 
       {hasGoal && <SavedGoalCard {...{ profile, latestWeighIn, targets, session: current, sessions: sessionsOn ? sessions : [], weighIns, today, editGoal, deleteGoal, onChanged: goalChangedTo }} />}
@@ -225,7 +229,8 @@ export default function Setup({ profile, save, editGoal, deleteGoal, latestWeigh
       )}
       <SessionsCard {...{ sessionsOn, sessions, weighIns, today, uid, email }} />
 
-      <AccountCard sessions={sessions} />
+      <RemindersCard uid={uid} timezone={profile?.timezone} />
+      <AccountCard uid={uid} sessions={sessions} />
 
       <div style={{ fontSize: 10.5, color: C.faint, lineHeight: 1.6, padding: "0 2px 6px", textAlign: "center" }}>
         {t("setup.disclaimer")}
@@ -438,7 +443,7 @@ function SessionsCard({ sessionsOn, sessions, weighIns, today, uid, email }) {
   );
 }
 
-function AccountCard({ sessions = [] }) {
+function AccountCard({ uid, sessions = [] }) {
   const [legal, setLegal] = useState(null);          // null | "privacy" | "terms"
   const [confirming, setConfirming] = useState(false);
   const [confirmText, setConfirmText] = useState("");
@@ -451,16 +456,18 @@ function AccountCard({ sessions = [] }) {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const uid = session.user.id;
-      const [{ data: profile }, weighIns, food, cardio, liftSets] = await Promise.all([
+      const [{ data: profile }, weighIns, food, cardio, liftSets, savedMeals, water, routines, reminders] = await Promise.all([
         supabase.from("profiles").select("*").eq("user_id", uid).maybeSingle(),
         fetchWeighIns(uid), fetchAllFood(uid), fetchAllCardio(uid),
-        fetchAllLiftSets(uid).catch(() => []),   // table may not exist yet on older deployments
+        fetchAllLiftSets(uid).catch(() => []),   // these tables may not exist yet on older deployments
+        fetchSavedMeals(uid).catch(() => []), fetchAllWater(uid).catch(() => []),
+        fetchRoutines(uid).then((r) => r.list).catch(() => []), fetchReminders(uid).catch(() => null),
       ]);
       // weights are in lb, heights in inches, treadmill speeds in mph — whatever the display setting
       const md = session.user.user_metadata || {};
       const preferences = { language: md.language ?? null, units: md.units ?? null };
       // strength sets live on this device (see lib/liftLog.js), so they are added from here
-      downloadJson({ exported_at: new Date().toISOString(), email: session.user.email, preferences, profile, goalSessions: sessions, weighIns, food, cardio, liftSets, liftSetsOnThisDevice: loadSets() },
+      downloadJson({ exported_at: new Date().toISOString(), email: session.user.email, preferences, profile, goalSessions: sessions, weighIns, food, cardio, liftSets, savedMeals, water, routines, reminders, liftSetsOnThisDevice: loadSets() },
         `fitcut-export-${new Date().toISOString().slice(0, 10)}.json`);
       setBusyMsg({ ok: true, text: t("account.exported") });
     } catch (e) {
@@ -493,7 +500,7 @@ function AccountCard({ sessions = [] }) {
       <Legal open={!!legal} initialTab={legal || "privacy"} onClose={() => setLegal(null)} key={legal || "closed"} />
       <div style={{ fontFamily: FONT_DISPLAY, fontWeight: 600, fontSize: 13, color: C.muted, marginBottom: 10 }}>{t("account.title")}</div>
 
-      <button onClick={() => supabase.auth.signOut()} style={{ ...btnGhost, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, marginBottom: 8, color: C.text }}>
+      <button onClick={async () => { try { await Promise.race([turnOff(uid), new Promise((r) => setTimeout(r, 2500))]); } catch {} supabase.auth.signOut(); }} style={{ ...btnGhost, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, marginBottom: 8, color: C.text }}>
         <LogOut size={14} /> {t("setup.signOut")}
       </button>
       <button onClick={exportData} disabled={working} style={{ ...btnGhost, width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, marginBottom: 8, opacity: working ? 0.6 : 1 }}>

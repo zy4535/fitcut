@@ -9,12 +9,19 @@
 // Requires:  npm install @mediapipe/tasks-vision   (dynamic import = own chunk)
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff, Trash2, History as HistoryIcon } from "lucide-react";
+import { HeartPulse, Dumbbell, ChevronLeft, Camera, Volume2, VolumeX, ZoomIn, Download, VideoOff, Trash2, History as HistoryIcon, LineChart, ClipboardList } from "lucide-react";
 import { C, FONT_DISPLAY, Card, rich, GRAD, ON_GRAD, SHADOW } from "./ui.jsx";
-import { t, speechLang, dateLocale } from "../lib/i18n.js";
+import { t, dateLocale } from "../lib/i18n.js";
 import { usePrefs } from "../lib/prefs.js";
 import Cardio from "./Cardio.jsx";
-import History from "./History.jsx";
+import History, { NewRecord } from "./History.jsx";
+import Progress from "./Progress.jsx";
+import Workouts from "./Workouts.jsx";
+import { useWorkout, doneCount } from "../lib/workout.js";
+import { RestPicker } from "./Rest.jsx";
+import { startRest, stopRest } from "../lib/restTimer.js";
+import { speak, useVoice, setVoiceOn, voiceOn } from "../lib/voice.js";
+import { recordIds } from "../lib/records.js";
 import { SetLogger, NextSet, setLine } from "./LiftExtras.jsx";
 import { loadSets, addSet, removeSet, updateSet, lastSet, goodReps, repCount, syncSets, BODYWEIGHT_LIFTS } from "../lib/liftLog.js";
 import { wIn, wOut } from "../lib/units.js";
@@ -23,8 +30,10 @@ import { createBar, toGray, lockPlate, trackPlate, createCleanState, cleanArmTic
 /* ================================================================== */
 /*  Tab root                                                           */
 /* ================================================================== */
-export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCardio }) {
-  const [mode, setMode] = useState(null);   // null | "cardio" | "strength" | "history"
+export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCardio, go = null, routines, saveRoutine, deleteRoutine, today }) {
+  const [mode, setMode] = useState(go?.mode ?? null);   // null | "workouts" | "cardio" | "strength" | "progress" | "history"
+  const [startId, setStartId] = useState(go?.startId ?? null);   // a routine to start straight away, once
+  const running = useWorkout();
   const [lift, setLift] = useState(null);   // null | "squat" | "deadlift" | "bench"
   usePrefs();
 
@@ -41,6 +50,12 @@ export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCar
         <History uid={uid} delCardio={delCardio} />
       </SubPage>
     );
+
+  if (mode === "workouts")
+    return <SubPage title={t("ex.workouts")} onBack={() => { setStartId(null); setMode(null); }}><Workouts {...{ routines, saveRoutine, deleteRoutine, today, startId }} /></SubPage>;
+
+  if (mode === "progress")
+    return <SubPage title={t("ex.progress")} onBack={() => setMode(null)}><Progress /></SubPage>;
 
   if (mode === "strength" && lift)
     return (
@@ -68,6 +83,12 @@ export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCar
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <ChooserCard
+        icon={<ClipboardList size={26} color={C.warn} />}
+        title={t("ex.workouts")}
+        body={running ? `${running.name} · ${t("wo.inProgress", { n: doneCount(running) })}` : t("ex.workoutsBody")}
+        onClick={() => setMode("workouts")}
+      />
+      <ChooserCard
         icon={<HeartPulse size={26} color={C.over} />}
         title={t("ex.cardio")}
         body={t("ex.cardioBody")}
@@ -78,6 +99,12 @@ export default function Exercise({ uid, weightLb, todayCardio, addCardio, delCar
         title={<>{t("ex.strength")} <Beta /></>}
         body={t("ex.strengthBody")}
         onClick={() => setMode("strength")}
+      />
+      <ChooserCard
+        icon={<LineChart size={26} color={C.good} />}
+        title={t("ex.progress")}
+        body={t("ex.progressBody")}
+        onClick={() => setMode("progress")}
       />
       <ChooserCard
         icon={<HistoryIcon size={26} color={C.protein} />}
@@ -576,8 +603,7 @@ function LiftCoach({ lift }) {
 
   const [stage, setStage] = useState("idle");
   const [err, setErr] = useState("");
-  const [sound, setSound] = useState(true);
-  const soundRef = useRef(true);
+  const voice = useVoice(), sound = voice.on;
   const [hint, setHint] = useState("");
   const [reps, setReps] = useState([]);
   const repsRef = useRef([]);
@@ -617,21 +643,13 @@ function LiftCoach({ lift }) {
   // the latest set to base "next set" advice on while no set is in progress
   const prior = lastSet(history, lift, !bodyweight);
 
-  useEffect(() => { soundRef.current = sound; }, [sound]);
-
   const say = useCallback((text, { force = false } = {}) => {
-    if (!soundRef.current || !("speechSynthesis" in window)) return;
+    if (!voiceOn()) return;
     const now = performance.now();
     const tr = trk.current;
     if (!force && tr && now - tr.lastSpoke < 1200) return;
     if (tr) tr.lastSpoke = now;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = speechLang();          // cues are spoken in the app's language
-      u.rate = 1.12;
-      window.speechSynthesis.speak(u);
-    } catch {}
+    speak(text);                      // in the app's language, see lib/voice.js
   }, []);
 
   /* ------------- camera + model ------------- */
@@ -773,6 +791,7 @@ function LiftCoach({ lift }) {
 
   /* ------------- set flow ------------- */
   function beginSet() {
+    stopRest();
     resetTracking();
     repsRef.current = []; setReps([]);
     armedRef.current = false; setArmed(false);
@@ -800,6 +819,7 @@ function LiftCoach({ lift }) {
       };
       setHistory(addSet(entry));
       setEntryId(entry.id);
+      startRest();
       setGood(ok);
       setWeightTxt(before ? String(wOut(before.weightLb, 1)) : "");
     }
@@ -1201,7 +1221,7 @@ function LiftCoach({ lift }) {
             <div style={{ fontSize: 11.5, color: C.faint, marginTop: 3 }}>{t("co.sub")}</div>
           </div>
           {(stage === "setup" || stage === "live") && (
-            <button onClick={() => setSound((x) => !x)} style={{ background: "transparent", border: `1px solid ${C.border}`, borderRadius: 10, color: sound ? C.teal : C.faint, padding: 8, cursor: "pointer", display: "flex" }}>
+            <button onClick={() => setVoiceOn(!sound)} aria-pressed={sound} aria-label={t("co.voiceAria")} style={{ background: "transparent", border: `1px solid ${C.border}`, borderRadius: 10, color: sound ? C.teal : C.faint, padding: 8, cursor: "pointer", display: "flex" }}>
               {sound ? <Volume2 size={18} /> : <VolumeX size={18} />}
             </button>
           )}
@@ -1216,6 +1236,17 @@ function LiftCoach({ lift }) {
               <input type="checkbox" checked={recOn} onChange={(e) => setRecOn(e.target.checked)} style={{ accentColor: C.teal }} />
               {t("co.record")}
             </label>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: C.text, cursor: "pointer" }}>
+                <input type="checkbox" checked={sound} onChange={(e) => setVoiceOn(e.target.checked)} /> {t("co.voice")}
+              </label>
+              {sound && voice.status !== "none" && (
+                <button onClick={() => speak(t("v.test"))} style={{ display: "flex", alignItems: "center", gap: 6, background: "transparent", border: `1px solid ${C.border}`, borderRadius: 10, color: C.teal, padding: "7px 11px", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}><Volume2 size={14} />{t("co.voiceTest")}</button>
+              )}
+            </div>
+            {sound && (voice.status === "missing" || voice.status === "none") && (
+              <div role="note" style={{ fontSize: 12, color: C.warn, lineHeight: 1.5 }}>{t(voice.status === "missing" ? "co.voiceMissing" : "co.voiceNone")}</div>
+            )}
             <button onClick={() => start()} style={{ background: GRAD, color: ON_GRAD, border: "none", borderRadius: 13, padding: "13px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer" }}>
               {t("co.open")}
             </button>
@@ -1386,7 +1417,9 @@ function LiftCoach({ lift }) {
                 </div>
                 <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 14, display: "flex", flexDirection: "column", gap: 14 }}>
                   <SetLogger lift={lift} weightTxt={weightTxt} onWeight={changeWeight} good={good} onGood={changeGood} />
+                  {entryId && recordIds(history).has(entryId) && <NewRecord />}
                   <NextSet lift={lift} weightLb={typedLb} reps={good} />
+                  <RestPicker />
                   <div style={{ fontSize: 11.5, color: C.faint }}>{t("log.saved")}</div>
                 </div>
               </>

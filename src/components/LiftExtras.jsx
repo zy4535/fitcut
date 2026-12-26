@@ -7,6 +7,7 @@ import { t } from "../lib/i18n.js";
 import { isMetric, wOut, wUnit } from "../lib/units.js";
 import { suggestLoads, suggestBodyweight, oneRepMax } from "../lib/progression.js";
 import { BODYWEIGHT_LIFTS, BARBELL_LIFTS, liftLabel } from "../lib/lifts.js";
+import { platesPerSide, plateText } from "../lib/plates.js";
 export { liftLabel };
 
 // plates come in different sizes in each system
@@ -44,6 +45,13 @@ export function SetLogger({ lift, weightTxt, onWeight, good, onGood }) {
       </div>
     </div>
   );
+}
+
+/* "Each side: 45 + 10" for a barbell weight (in the person's unit). */
+export function PlateLine({ total }) {
+  const p = platesPerSide(total, barWeight(), isMetric() ? "metric" : "imperial");
+  if (!p) return null;
+  return <div data-plates style={{ fontSize: 12.5, color: C.text, marginTop: 3 }}>{p.length ? t("plates.side", { p: plateText(p) }) : t("plates.empty")}</div>;
 }
 
 /* What to load next for each training goal, from one set.
@@ -97,6 +105,7 @@ export function NextSet({ lift, weightLb, reps, anyBodyweight = false }) {
                   {target} <span style={{ fontSize: 14, color: C.muted, fontWeight: 500 }}>{t("sg.repsWord")}</span>
                 </div>
               )}
+              {!bodyweight && BARBELL_LIFTS.has(lift) && <PlateLine total={r.weight} />}
               <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.5, marginTop: 4 }}>
                 {bodyweight ? t("sg.bw." + r.kind, { n: target }) : t("sg.why." + r.kind, { n: reps, lo: r.lo })}
               </div>

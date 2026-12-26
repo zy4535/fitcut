@@ -12,7 +12,7 @@ const en = {
     title: "Privacy Policy",
     sections: [
       ["What FitCut collects",
-        "To do its job, FitCut stores the information you give it: your email address and password (for your account), your profile (age, sex, height, weight, activity level, goal, time zone, and your language and unit preferences), and the entries you log — weigh-ins, foods, cardio sessions, and strength sets (exercise, weight, reps, and the lift coach's per-rep measurements; never video). That's it. There are no ads, no trackers, and no analytics scripts."],
+        "To do its job, FitCut stores the information you give it: your email address and password (for your account), your profile (age, sex, height, weight, activity level, goal, time zone, and your language, unit, budget and water-goal preferences), and the entries you log — weigh-ins, foods, saved meals, water, cardio sessions, workout routines, and strength sets (exercise, weight, reps, and the lift coach's per-rep measurements; never video). If you turn on reminders, it also stores the times you chose and the notification address your browser gives for each device, and sends the reminder through your browser maker's notification service (Apple, Google, Mozilla or Microsoft). That's it. There are no ads, no trackers, and no analytics scripts."],
       ["Where it lives",
         "Your data is stored in a Supabase database (hosted on cloud infrastructure in the United States) and is only readable by your own account — every record is locked to your user ID at the database level. The app itself is served by Vercel. Your login session is kept on your device so you stay signed in."],
       ["Meal photos",
@@ -55,7 +55,7 @@ const zh = {
     title: "隐私政策",
     sections: [
       ["FitCut 收集哪些信息",
-        "为了实现其功能，FitCut 会保存你提供的信息：你的邮箱和密码（用于你的账号）、你的个人资料（年龄、性别、身高、体重、活动量、目标、时区，以及你的语言和单位偏好），还有你记录的内容——称重、饮食、有氧运动和力量训练组（动作、重量、次数，以及动作教练对每次动作的测量数据；绝不包含视频）。仅此而已。没有广告，没有追踪器，也没有统计分析脚本。"],
+        "为了实现其功能，FitCut 会保存你提供的信息：你的邮箱和密码（用于你的账号）、你的个人资料（年龄、性别、身高、体重、活动量、目标、时区，以及你的语言、单位、预算和饮水目标偏好），还有你记录的内容——称重、饮食、保存的套餐、饮水、有氧运动、训练计划和力量训练组（动作、重量、次数，以及动作教练对每次动作的测量数据；绝不包含视频）。如果你开启提醒，还会保存你选择的时间，以及浏览器为每台设备提供的通知地址，并通过浏览器厂商（Apple、Google、Mozilla 或 Microsoft）的通知服务发送提醒。仅此而已。没有广告，没有追踪器，也没有统计分析脚本。"],
       ["数据存放在哪里",
         "你的数据保存在 Supabase 数据库中（托管于美国的云基础设施），只有你自己的账号可以读取——每条记录都在数据库层面与你的用户 ID 绑定。应用本身由 Vercel 提供服务。你的登录状态保存在你的设备上，以便你保持登录。"],
       ["餐食照片",

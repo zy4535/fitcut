@@ -23,6 +23,7 @@ html, body, #root { height: 100%; }
 body { margin: 0; background: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 input, select, button, textarea { font-family: inherit; }
 input[type="checkbox"] { accent-color: #3DD6C4; width: 16px; height: 16px; }
+input[type="date"] { color-scheme: dark; }
 select option { background: #151B23; color: #EEF3F8; }
 ::-webkit-scrollbar { width: 0; }
 

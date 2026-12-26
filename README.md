@@ -132,12 +132,18 @@ src/
   components/
     Auth.jsx               sign in / sign up
     Today.jsx              calorie gauge + macros + pace
-    Food.jsx               Open Food Facts search + day log
+    DayViews.jsx           Today's water card and the last-7-days card
+    Food.jsx               food diary for any day: search, copy a day, saved meals
     Cardio.jsx             treadmill (ACSM) + other cardio
     Exercise.jsx           Exercise tab: Cardio, Strength (camera lift coach), History
     History.jsx            everything logged in the Exercise tab, with delete
     LiftExtras.jsx         weight entry for a set + the "Next set" card
+    Progress.jsx           estimated max over time and personal records, per lift
+    Workouts.jsx           routines: list, editor, and the workout screen
+    Reminders.jsx          reminder times and the notification switch (Goal tab)
+    Rest.jsx               rest countdown above the tab bar + the rest-length buttons
     Weight.jsx             weigh-in + trend chart
+    Maintenance.jsx        measured maintenance calories (on the Weight tab)
     Setup.jsx              goal: cut/bulk, stats, target date
     ui.jsx                 shared styled components + theme (colours, fonts, buttons)
   index.css                background glow, tab bar, animations
@@ -146,6 +152,14 @@ src/
     barTracker.js          power clean: follows the plate and counts reps (no camera code)
     progression.js         next-set suggestions for strength / muscle growth / endurance
     liftLog.js             strength sets: device copy + background sync with the account
+    records.js             personal records and progress, worked out from logged sets
+    workout.js             next weight for each exercise + the workout in progress
+    push.js                turns notifications on/off for a device
+    plates.js              plates per side of the bar
+    restTimer.js           the rest countdown
+    voice.js               spoken cues; picks a Mandarin voice when the app is in Chinese
+    diary.js               day totals, logging streak, weekly numbers
+    maintenance.js         maintenance calories from your own logs + the weight trend
     lifts.js               exercise names (coached lifts + common ones)
     sessions.js            goal sessions: start a new one, summaries, per-session export
     foods.js               Open Food Facts search + seed fallback
@@ -165,11 +179,8 @@ src/
 
 ## Ideas for next
 
-- Edit/delete past days and navigate to previous dates (the logs currently show today).
-- Barcode scanning with the browser's BarcodeDetector API.
-- A "my foods" / favorites table so staples are one tap.
-- Live realtime sync (Supabase channels) instead of refresh-on-focus.
-- Weekly trend charts and a data export.
+- Apple Health / Google Fit sync. A web app can't read either; it would need a native wrapper.
+- Editing a logged food's amount instead of deleting and re-adding it.
 
 ## Going public checklist
 
@@ -256,3 +267,63 @@ Example: 135 lb × 13 gives +20 lb for strength, +10 lb for muscle growth, and t
 
 **Checks.** The tracker and the rep rules have no camera code in them, so they are tested with simulated footage: a textured plate moving over a cluttered background with blur, noise, brightness changes, uneven frame timing, a spinning plate, and someone walking in front. That is a simulation, not a gym; lighting, plate designs and camera angles in real use will differ, so treat the coach as beta.
 
+## Food diary, water and the week
+
+- **Any day.** Arrows (or tapping the date) on the Food tab move between days; whatever you add goes to the day on screen. "Left" always uses today's budget.
+- **Copy a day** lists another day's foods (the day before, unless you change it) and adds the ones left ticked.
+- **Saved meals.** "Save as a meal" under a day's meals or snacks stores that list under a name; tapping it later logs every food in it.
+- **Water** is on Today. Tap the goal to change it.
+- **Last 7 days** is on Today: calories against budget, averages, days the protein target was hit, and the logging streak. Tap a bar to open that day.
+- **Database.** Saved meals and water use two tables, `saved_meals` and `water_log`. New projects get them from `schema.sql`; for an existing project run `migration_add_meals_water.sql` once in Supabase -> SQL Editor. Until then those two features stay hidden and the Goal tab says so.
+
+## Measured maintenance calories
+
+On the Weight tab, from the last 28 days (`src/lib/maintenance.js`):
+
+    maintenance = average kcal eaten - weight change per day x 3500 kcal/lb - average logged cardio
+
+- Weight change is the slope of a straight line through the weigh-ins. The "+-" comes from how scattered the weigh-ins and food days are.
+- Logged cardio is subtracted because FitCut adds it on top of the budget.
+- It needs 5 weigh-in days spread over 14 days, and 10 days of food covering at least 70% of the days. Days under 40% of the formula count as half logged and are skipped.
+- It is off until you tick "Use this for my daily budget". If it lands more than 20% from the formula it is shown but never used, since that usually means food wasn't logged.
+
+## Voice cues
+
+Cues are spoken in the app's language. For Chinese, `src/lib/voice.js` looks through the phone's voices and picks a Mandarin one (mainland first, then Taiwan, then Cantonese). If none is installed the coach page says so. "Test voice" on each lift's page plays a sample.
+
+## Rest timer, records, progress
+
+- The rest timer starts when a set is saved, from the camera or by hand, and shows on every tab. It beeps, vibrates and speaks at zero. Phones pause web apps when the screen locks, so FitCut keeps the screen on while the countdown runs.
+- A set is a **record** when its estimated one-rep max beats every earlier set of that lift (or, for bodyweight lifts, its reps do). Only sets of 12 reps or fewer count toward the estimate, and a first set is never a record.
+- Records are worked out from the logged sets, so deleting a set removes its record too.
+
+## Workout routines
+
+Exercise -> Workouts. A routine is a named list of exercises with sets and reps, optionally planned for certain weekdays (it then shows on Today). Start one and tick each set: it is logged like any other set, and the rest timer starts. The workout in progress is kept on the device, so closing the app loses nothing.
+
+Weights come from the last day you trained that lift (`nextWeight` in `src/lib/workout.js`):
+
+- every planned set hit its reps at the top weight -> one step up (5 lb or 2.5 kg)
+- more than 2 reps short -> the weight your estimated max says you can do for those reps
+- otherwise -> the same weight again
+
+**Database.** Run `migration_add_routines_reminders.sql` once in Supabase -> SQL Editor (new projects get it from `schema.sql`).
+
+## Reminders
+
+Optional. Until this is set up, the Reminders card simply doesn't appear. Three kinds, each at a time the person picks: weigh in (if not done that day), log food (if nothing was logged in the last 3 hours), and workout (if a routine is planned that day and not done).
+
+1. Run `migration_add_routines_reminders.sql` in Supabase if you haven't.
+2. In the project folder run `npx web-push generate-vapid-keys`. It prints a public and a private key.
+3. In Vercel -> Project -> Settings -> Environment Variables add:
+   - `VITE_VAPID_PUBLIC_KEY` = the public key
+   - `VAPID_PRIVATE_KEY` = the private key (never with a `VITE_` prefix)
+   - `CRON_SECRET` = any long random text
+   - `SUPABASE_SERVICE_ROLE_KEY` is also needed; it is already there if account deletion works.
+4. Redeploy (Vercel -> Deployments -> ... -> Redeploy), since the public key is built into the app.
+5. Open `setup_reminders.sql`, replace `PASTE_YOUR_CRON_SECRET` with your `CRON_SECRET`, and run it in Supabase -> SQL Editor. Don't commit the file with the secret in it.
+6. In FitCut: Goal tab -> Reminders -> Turn on notifications -> Send a test. On an iPhone, FitCut must be opened from the Home Screen.
+
+"Send a test" checks everything except step 5. For that, wait for a reminder, or look at the last runs with the query at the bottom of `setup_reminders.sql`: status 200 is good, 401 means the secrets don't match.
+
+How it works: Supabase calls `api/send-reminders.js` every 10 minutes. (Vercel's own scheduler runs at most once a day on the free plan.) Each reminder goes out at most once a day, up to an hour after its time.

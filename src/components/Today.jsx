@@ -5,8 +5,10 @@ import { round } from "../lib/calc.js";
 import { t } from "../lib/i18n.js";
 import { wOut, wUnit, paceOut, paceUnit } from "../lib/units.js";
 import { daysBetween } from "../lib/sessions.js";
+import { WaterCard, WeekCard } from "./DayViews.jsx";
+import { TodayWorkout } from "./Workouts.jsx";
 
-export default function Today({ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab, session = null, today }) {
+export default function Today({ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab, session = null, today, week = null, streak = 0, maxStreak, openDay, extras, setWater, routines, openWorkout }) {
   if (!profile || !targets) {
     return <Empty title={t("today.empty.title")} body={t("today.empty.body")}
       cta={t("today.empty.cta")} onClick={() => setTab("setup")} />;
@@ -32,6 +34,9 @@ export default function Today({ profile, targets, eaten, burned, proteinEaten, c
       <Dial frac={Math.min(1, eaten / allowance)} remaining={remaining} subtitle={subtitle} color={color}
         sum={[[targets.budget, t(bulk ? "today.eq.target" : "today.eq.budget")], ["+", round(burned), t("today.eq.burned")], ["−", round(eaten), t("today.eq.eaten")]]} />
       <Fuel protein={round(proteinEaten)} proteinTarget={targets.proteinTarget} carbs={round(carbsEaten)} fat={round(fatEaten)} fiber={round(fiberEaten)} />
+      {routines && <TodayWorkout {...{ routines, today, open: openWorkout }} />}
+      {extras?.available && <WaterCard ml={extras.waterMl} setMl={setWater} />}
+      {week && week.loggedDays > 0 && <WeekCard {...{ week, streak, maxStreak, budget: targets.budget, bulk, today, openDay }} />}
       <Journey {...{ profile, targets, session, today, bulk }} />
     </div>
   );
@@ -186,7 +191,7 @@ function Journey({ profile, targets, session, today, bulk }) {
         {t(bulk ? "today.paceBulk" : "today.paceCut", paceP)}
       </div>
       <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.5, marginTop: 4 }}>
-        {t(bulk ? "today.maintSurplus" : "today.maintDeficit", { tdee: targets.tdee, adj: targets.adjust })}
+        {t(bulk ? "today.maintSurplus" : "today.maintDeficit", { tdee: targets.tdee, adj: targets.adjust })}{targets.measured ? " " + t("today.measured") : ""}
       </div>
       {targets.adapted && (
         <div style={{ fontSize: 11.5, color: C.faint, marginTop: 4, lineHeight: 1.5 }}>

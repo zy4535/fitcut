@@ -1,22 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Home, Utensils, Scale, Settings, TrendingUp, TrendingDown, Dumbbell } from "lucide-react";
 import { C, FONT_DISPLAY, FONT_BODY, page, shell, scroll, Splash } from "./components/ui.jsx";
-import { deriveTargets, todayStr, setTimezone } from "./lib/calc.js";
+import { deriveTargets, formulaTdee, todayStr, setTimezone } from "./lib/calc.js";
 import * as db from "./lib/db.js";
 import { t, dateLocale } from "./lib/i18n.js";
 import { usePrefs } from "./lib/prefs.js";
-import { activeSession, pastSessions, previousSession, sessionWeighIns, planNewSession, planBackfill, planEditSession } from "./lib/sessions.js";
+import { addDays, activeSession, pastSessions, previousSession, sessionWeighIns, planNewSession, planBackfill, planEditSession } from "./lib/sessions.js";
 import Today from "./components/Today.jsx";
 import Food from "./components/Food.jsx";
 import Weight from "./components/Weight.jsx";
 import Setup from "./components/Setup.jsx";
 import Exercise from "./components/Exercise.jsx"
 import { setLiftUser, syncSets } from "./lib/liftLog.js"
+import { dayTotals, weekSummary, streak } from "./lib/diary.js";
+import { measureMaintenance } from "./lib/maintenance.js";
+import { RestBar } from "./components/Rest.jsx";
+import { setWorkoutUser } from "./lib/workout.js";
+
+const LOG_DAYS = 61;                 // how far back the streak and the week/maintenance numbers look
+const LOG_FRESH_MS = 5 * 60 * 1000;  // refetch those at most this often when the app regains focus
 
 export default function Tracker({ session }) {
   const uid = session.user.id;
-  usePrefs();
-  const [tab, setTab] = useState("today");
+  const prefs = usePrefs();
+  const [tab, setTab] = useState(() => { const x = new URLSearchParams(window.location.search).get("tab"); return ["food", "weight", "exercise"].includes(x) ? x : "today"; });
   const [loaded, setLoaded] = useState(false);
   const [profile, setProfile] = useState(null);
   const [weighIns, setWeighIns] = useState([]);
@@ -26,9 +33,16 @@ export default function Tracker({ session }) {
   const [sessions, setSessions] = useState([]);        // goal sessions (lib/sessions.js)
   const [sessionsOn, setSessionsOn] = useState(false); // false until the goal_sessions table exists
   const backfilling = useRef(false);
+  const [logRows, setLogRows] = useState(null);       // recent food + cardio, numbers only: { food, cardio }
+  const logAt = useRef({ at: 0, day: "" });
+  const [extras, setExtras] = useState({ available: false, meals: [], waterMl: 0 });
+  const [routines, setRoutines] = useState({ available: false, list: [] });
+  const [exGo, setExGo] = useState(null);              // open the Exercise tab on a page: { mode, startId }
+  const [pickedDay, setPickedDay] = useState(null);    // day shown on the Food tab; null = today
 
   setTimezone(profile?.timezone || null);   // day resets in the user's chosen zone
   setLiftUser(uid);                         // strength sets on this device belong to this account
+  setWorkoutUser(uid);
   useEffect(() => { syncSets(); }, [uid]);  // ...and are copied to it in the background
   const today = todayStr();
 
@@ -51,6 +65,13 @@ export default function Tracker({ session }) {
     }
     setProfile(p); setWeighIns(w); setFood(fl); setCardio(cl); setRecentFoods(rf);
     setSessions(list); setSessionsOn(gs.available);
+    // The rest isn't needed to open the app, so it loads afterwards and can fail quietly.
+    db.fetchExtras(uid, today).then(setExtras).catch(() => {});
+    db.fetchRoutines(uid).then(setRoutines).catch(() => {});
+    if (Date.now() - logAt.current.at > LOG_FRESH_MS || logAt.current.day !== today) {
+      logAt.current = { at: Date.now(), day: today };
+      db.fetchDayRows(uid, addDays(today, -LOG_DAYS)).then(setLogRows).catch(() => { logAt.current.at = 0; });
+    }
   }, [uid, today]);
 
   useEffect(() => { reload().catch(() => {}).finally(() => setLoaded(true)); }, [reload]);
@@ -63,8 +84,22 @@ export default function Tracker({ session }) {
     return () => { window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
   }, [reload]);
 
+  // A tapped reminder names the tab to open (public/push-sw.js).
+  useEffect(() => {
+    if (window.location.search.includes("tab=")) window.history.replaceState(null, "", window.location.pathname);
+    const onMsg = (e) => { if (["food", "weight", "exercise"].includes(e.data?.fitcutTab)) { setPickedDay(null); setTab(e.data.fitcutTab); } };
+    navigator.serviceWorker?.addEventListener("message", onMsg);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMsg);
+  }, []);
+
   const latestWeighIn = weighIns.length ? weighIns[weighIns.length - 1].weight : null;
-  const targets = useMemo(() => deriveTargets(profile, latestWeighIn), [profile, latestWeighIn]);
+  const totals = useMemo(() => (logRows ? dayTotals(logRows.food, logRows.cardio) : null), [logRows]);
+  const formula = formulaTdee(profile, latestWeighIn);
+  const maintenance = useMemo(() => (totals ? measureMaintenance({ totals, weighIns, today, formula }) : null), [totals, weighIns, today, formula]);
+  // the person's own maintenance is used only if they switched it on and it is believable
+  const measured = prefs.measured && maintenance?.ok && !maintenance.odd ? maintenance.kcal : null;
+  const targets = useMemo(() => deriveTargets(profile, latestWeighIn, measured), [profile, latestWeighIn, measured]);
+  const week = useMemo(() => (totals ? weekSummary(totals, today, targets?.proteinTarget) : null), [totals, today, targets]);
   const eaten = food.reduce((s, x) => s + x.kcal * x.qty, 0);
   const burned = cardio.reduce((s, x) => s + x.kcal, 0);
   const proteinEaten = food.reduce((s, x) => s + x.p * x.qty, 0);
@@ -148,15 +183,41 @@ export default function Tracker({ session }) {
       return saved;
     } catch (e) { reload().catch(() => {}); throw e; }
   };
-  const onAddFood = async (e) => {
-    const saved = await db.addFood(uid, e);
-    setFood((l) => [...l, saved]);
+  const inLog = (key, fn) => setLogRows((r) => (r ? { ...r, [key]: fn(r[key]) } : r));
+  const onAddFoods = async (list) => {
+    const saved = await db.addFoods(uid, list);
+    setFood((l) => [...l, ...saved.filter((x) => x.date === today)]);
+    inLog("food", (l) => [...l, ...saved]);
     db.fetchRecentFoods(uid).then(setRecentFoods).catch(() => {});
     return saved;
   };
-  const onDelFood = async (id) => { setFood((l) => l.filter((x) => x.id !== id)); await db.deleteFood(id); };
-  const onAddCardio = async (e) => { const saved = await db.addCardio(uid, e); setCardio((l) => [...l, saved]); };
-  const onDelCardio = async (id) => { setCardio((l) => l.filter((x) => x.id !== id)); await db.deleteCardio(id); };
+  const onDelFood = async (id) => {
+    setFood((l) => l.filter((x) => x.id !== id));
+    inLog("food", (l) => l.filter((x) => x.id !== id));
+    await db.deleteFood(id);
+  };
+  const loadDay = async (date) => {
+    const [f, c] = await Promise.all([db.fetchFood(uid, date), db.fetchCardio(uid, date)]);
+    return { food: f, burned: c.reduce((s, x) => s + x.kcal, 0) };
+  };
+  const onAddCardio = async (e) => { const saved = await db.addCardio(uid, e); setCardio((l) => [...l, saved]); inLog("cardio", (l) => [...l, saved]); };
+  const onDelCardio = async (id) => { setCardio((l) => l.filter((x) => x.id !== id)); inLog("cardio", (l) => l.filter((x) => x.id !== id)); await db.deleteCardio(id); };
+  const saveMeal = async (name, items) => { const m = await db.addSavedMeal(uid, name, items); setExtras((x) => ({ ...x, meals: [...x.meals, m] })); };
+  const deleteMeal = async (id) => { await db.deleteSavedMeal(id); setExtras((x) => ({ ...x, meals: x.meals.filter((m) => m.id !== id) })); };
+  // Water shows at once; saves are queued so quick taps reach the account in order.
+  const waterQ = useRef(Promise.resolve());
+  const setWater = (ml) => {
+    setExtras((x) => ({ ...x, waterMl: ml }));
+    waterQ.current = waterQ.current.then(() => db.saveWater(uid, today, ml)).catch(() => {});
+  };
+  const day = pickedDay && pickedDay < today ? pickedDay : today;
+  const openDay = (d) => { setPickedDay(d); setTab("food"); };
+  const saveRoutine = async (r) => {
+    const saved = await db.saveRoutine(uid, r);
+    setRoutines((x) => ({ ...x, list: r.id ? x.list.map((y) => (y.id === saved.id ? saved : y)) : [...x.list, saved] }));
+  };
+  const deleteRoutine = async (id) => { await db.deleteRoutine(id); setRoutines((x) => ({ ...x, list: x.list.filter((r) => r.id !== id) })); };
+  const openWorkout = (startId) => { setExGo({ mode: "workouts", startId }); setTab("exercise"); };
   const onAddWeigh = async (w) => {
     const saved = await db.addWeighIn(uid, w);
     setWeighIns((l) => [...l, saved].sort((a, b) => a.date.localeCompare(b.date)));
@@ -181,18 +242,19 @@ export default function Tracker({ session }) {
 
         <main style={scroll}>
           <div key={tab} className="fc-enter">
-            {tab === "today" && <Today {...{ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab, session: current, today }} />}
-            {tab === "food" && <Food {...{ todayFood: food, recentFoods, targets, burned, addFood: onAddFood, del: onDelFood }} />}
-            {tab === "weight" && <Weight {...{ weighIns: shownWeighIns, profile, addWeigh: onAddWeigh, session: current, hasPast: pastSessions(sessions).length > 0 }} />}
-            {tab === "setup" && <Setup {...{ profile, save: onSaveProfile, editGoal: onEditGoal, deleteGoal: onDeleteGoal, latestWeighIn, targets, sessionsOn, sessions, weighIns, today, uid, email: session.user.email }} />}
-            {tab === "exercise" && <Exercise {...{ uid, weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio }} />}
+            {tab === "today" && <Today {...{ profile, targets, eaten, burned, proteinEaten, carbsEaten, fatEaten, fiberEaten, setTab, session: current, today, week, streak: totals ? streak(totals, today) : 0, maxStreak: LOG_DAYS, openDay, extras, setWater, routines, openWorkout }} />}
+            {tab === "food" && <Food {...{ today, day, setDay: setPickedDay, loadDay, todayFood: food, recentFoods, targets, burned, addFoods: onAddFoods, del: onDelFood, extras, saveMeal, deleteMeal }} />}
+            {tab === "weight" && <Weight {...{ weighIns: shownWeighIns, profile, addWeigh: onAddWeigh, session: current, hasPast: pastSessions(sessions).length > 0, maintenance, formula }} />}
+            {tab === "setup" && <Setup {...{ profile, save: onSaveProfile, editGoal: onEditGoal, deleteGoal: onDeleteGoal, latestWeighIn, targets, measured, extrasOn: extras.available, routinesOn: routines.available, sessionsOn, sessions, weighIns, today, uid, email: session.user.email }} />}
+            {tab === "exercise" && <Exercise {...{ uid, weightLb: latestWeight, todayCardio: cardio, addCardio: onAddCardio, delCardio: onDelCardio, go: exGo, routines, saveRoutine, deleteRoutine, today }} />}
           </div>
         </main>
 
         <nav className="fc-nav">
+          <RestBar />
           <div className="fc-nav-pill">
             {[["today", Home, t("nav.today")], ["food", Utensils, t("nav.food")], ["exercise", Dumbbell, t("nav.exercise")], ["weight", Scale, t("nav.weight")], ["setup", Settings, t("nav.goal")]].map(([k, Icon, label]) => (
-              <button key={k} onClick={() => setTab(k)} className={"fc-tab" + (tab === k ? " is-active" : "")} aria-current={tab === k ? "page" : undefined}>
+              <button key={k} onClick={() => { setPickedDay(null); setExGo(null); setTab(k); }} className={"fc-tab" + (tab === k ? " is-active" : "")} aria-current={tab === k ? "page" : undefined}>
                 <span className="fc-tab-icon"><Icon size={19} strokeWidth={tab === k ? 2.4 : 1.8} /></span>
                 <span className="fc-tab-label">{label}{k === "exercise" && <span className="fc-beta-dot">β</span>}</span>
               </button>

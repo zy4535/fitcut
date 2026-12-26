@@ -11,6 +11,7 @@ export default defineConfig({
         skipWaiting: true,        // new deploy takes over immediately
         clientsClaim: true,       // ...including tabs that are already open
         cleanupOutdatedCaches: true,
+        importScripts: ["push-sw.js"],   // shows reminders (public/push-sw.js)
       },
       includeAssets: ["apple-touch-icon.png", "favicon.ico"],
       manifest: {

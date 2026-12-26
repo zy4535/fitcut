@@ -8,7 +8,7 @@
 //   SUPABASE_SERVICE_ROLE_KEY  -> Supabase dashboard > Project Settings > API > service_role
 //   (VITE_SUPABASE_URL is reused for the project URL; already set for the frontend)
 
-const TABLES = ["food_log", "cardio_log", "weigh_ins", "lift_sets", "goal_sessions", "profiles"];
+const TABLES = ["food_log", "cardio_log", "weigh_ins", "lift_sets", "goal_sessions", "saved_meals", "water_log", "routines", "reminders", "push_subs", "profiles"];
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "method" });

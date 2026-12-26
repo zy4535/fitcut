@@ -3,7 +3,7 @@
 // it follows them to other devices and needs no database table or migration.
 import { useSyncExternalStore } from "react";
 import { supabase, supabaseReady } from "../supabaseClient.js";
-import { subscribe, getSnapshot, setLang, setUnits, getLang, getUnits, getRev, hasStoredLang, hasStoredUnits } from "./prefsStore.js";
+import { subscribe, getSnapshot, setLang, setUnits, setMeasured, setWaterGoal, getLang, getUnits, getRev, hasStoredLang, hasStoredUnits } from "./prefsStore.js";
 
 // Call in a component so it re-renders when the language or units change.
 export function usePrefs() {
@@ -14,6 +14,8 @@ function applyFrom(user) {
   const md = user?.user_metadata || {};
   if (md.language) setLang(md.language);
   if (md.units) setUnits(md.units);
+  if (md.measured != null) setMeasured(md.measured);
+  if (md.waterGoal) setWaterGoal(+md.waterGoal);
   return md;
 }
 
@@ -37,9 +39,9 @@ export async function syncPrefsFromAccount(cachedUser) {
   } catch {}
 }
 
-// The person picked a language or unit system: apply now, save to the account in the background.
+// The person changed a preference: apply now, save to the account in the background.
 export function choosePref(key, value) {
-  if (key === "language") setLang(value); else setUnits(value);
+  ({ language: setLang, units: setUnits, measured: setMeasured, waterGoal: setWaterGoal })[key](value);
   if (!supabaseReady) return;
   supabase.auth.getSession()
     .then(({ data }) => { if (data?.session) return supabase.auth.updateUser({ data: { [key]: value } }); })

@@ -4,7 +4,7 @@
 // Three tabs keep it short: Today, Past week (the 7 days before today) and
 // Earlier, which is shown ten entries to a page.
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { HeartPulse, Dumbbell, Trash2, PencilLine, X, ChevronLeft, ChevronRight } from "lucide-react";
+import { HeartPulse, Dumbbell, Trash2, PencilLine, X, Trophy, ChevronLeft, ChevronRight } from "lucide-react";
 import { C, FONT_DISPLAY, FONT_NUM, FONT_MONO, Card, Toggle, Empty, Field, Label, input, btnGhost, btnPrimary, iconBtn } from "./ui.jsx";
 import { t, shortDate, dateLocale } from "../lib/i18n.js";
 import { usePrefs } from "../lib/prefs.js";
@@ -16,6 +16,9 @@ import { loadSets, addSet, removeSet, repCount, goodReps, lastSet, syncSets, lif
 import { COACHED, MORE_LIFTS, liftLabel } from "../lib/lifts.js";
 import { isMetric, wIn, wOut, wUnit } from "../lib/units.js";
 import { NextSet, setLine } from "./LiftExtras.jsx";
+import { recordIds } from "../lib/records.js";
+import { startRest } from "../lib/restTimer.js";
+import { RestPicker } from "./Rest.jsx";
 
 const WEEK_DAYS = 7;     // "Past week" = the 7 days before today
 const PER_PAGE = 10;     // entries per page under "Earlier"
@@ -36,6 +39,7 @@ function ManualLog({ sets, onSaved, onClose }) {
   const [weight, setWeight] = useState(() => { const p = lastSet(sets, "squat", true); return p ? String(wOut(p.weightLb, 1)) : ""; });
   const [reps, setReps] = useState("8");
   const [saved, setSaved] = useState(false);
+  const [record, setRecord] = useState(false);      // the set just saved beat every earlier one
   const other = lift === "__other";
   const liftName = other ? name.trim().slice(0, 40) : lift;
   const n = Math.max(0, Math.min(200, Math.round(+reps || 0)));
@@ -49,8 +53,11 @@ function ManualLog({ sets, onSaved, onClose }) {
   }
   function save() {
     if (!ready) return;
-    onSaved(addSet({ id: Date.now(), lift: liftName, ts: new Date().toISOString(), reps: null, n, ok: n, good: n, weightLb, source: "manual" }));
-    setSaved(true);
+    const id = Date.now();
+    const next = addSet({ id, lift: liftName, ts: new Date().toISOString(), reps: null, n, ok: n, good: n, weightLb, source: "manual" });
+    onSaved(next);
+    setSaved(true); setRecord(recordIds(next).has(id));
+    startRest();
   }
   const edit = (set) => (v) => { set(v); setSaved(false); };
 
@@ -84,7 +91,18 @@ function ManualLog({ sets, onSaved, onClose }) {
       <button onClick={save} disabled={!ready || saved} style={{ ...btnPrimary, opacity: !ready || saved ? 0.55 : 1, cursor: !ready || saved ? "default" : "pointer" }}>
         {saved ? t("hist.saved") : t("hist.save")}
       </button>
+      {saved && record && <NewRecord />}
+      {saved && <button onClick={save} style={{ ...btnGhost, width: "100%", marginTop: 8 }}>{t("hist.again")}</button>}
+      <div style={{ marginTop: 14 }}><RestPicker /></div>
     </Card>
+  );
+}
+
+export function NewRecord() {
+  return (
+    <div role="status" className="fc-pop" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 7, marginTop: 10, fontSize: 13.5, fontWeight: 700, color: C.warn }}>
+      <Trophy size={16} /> {t("rec.new")}
+    </div>
   );
 }
 
@@ -136,6 +154,7 @@ export default function History({ uid, delCardio }) {
     catch { setCardio(before); setErr(t("hist.delErr")); }
   }
 
+  const records = useMemo(() => recordIds(sets), [sets]);
   // split by age. Anything dated today or later (time-zone edge) counts as today.
   const weekStart = addDays(today, -WEEK_DAYS);
   const bucket = (r) => (r.date >= today ? "today" : r.date >= weekStart ? "week" : "earlier");
@@ -211,7 +230,9 @@ export default function History({ uid, delCardio }) {
                   {cardioRow ? <HeartPulse size={17} color={C.over} /> : <Dumbbell size={17} color={C.teal} />}
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, color: C.text, fontWeight: 600 }}>{cardioRow ? showCardioActivity(r.c.activity) : liftLabel(r.s.lift)}</div>
+                  <div style={{ fontSize: 14, color: C.text, fontWeight: 600 }}>{cardioRow ? showCardioActivity(r.c.activity) : liftLabel(r.s.lift)}
+                    {!cardioRow && records.has(r.s.id) && <span data-record title={t("rec.badgeTitle")} style={{ display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 7, fontSize: 11, fontWeight: 700, color: C.warn, verticalAlign: "1px" }}><Trophy size={12} />{t("rec.badge")}</span>}
+                  </div>
                   <div style={{ fontSize: 12.5, color: C.faint, fontFamily: FONT_MONO, marginTop: 1 }}>
                     {cardioRow ? showCardioDetail(r.c.detail)
                       : `${time}${n !== total ? " · " + t("hist.counted", { n: total }) : ""}`}

@@ -60,7 +60,16 @@ export function mifflin({ sex, age, heightIn, currentWeight }) {
     : 10 * kg + 6.25 * cm - 5 * age + 5;
 }
 
-export function deriveTargets(profile, liveWeight) {
+// The formula's estimate of maintenance calories: BMR × activity.
+export function formulaTdee(profile, liveWeight) {
+  if (!profile || !profile.age || !profile.heightIn || !(liveWeight ?? profile.currentWeight)) return 0;
+  const f = ACTIVITY.find((a) => a.k === profile.activity)?.f ?? 1.375;
+  return mifflin({ ...profile, currentWeight: liveWeight ?? profile.currentWeight }) * f;
+}
+
+// measured: maintenance from the person's own logs (lib/maintenance.js), used in
+// place of the formula when they have switched that on.
+export function deriveTargets(profile, liveWeight, measured = null) {
   if (!profile || !profile.age || !profile.heightIn || !profile.currentWeight ||
       !profile.goalWeight || !profile.goalDate) return null;
   const mode = profile.mode || "cut";
@@ -69,8 +78,7 @@ export function deriveTargets(profile, liveWeight) {
   const cw = liveWeight != null ? liveWeight : profile.currentWeight;
   const adapted = liveWeight != null && Math.round(liveWeight) !== Math.round(profile.currentWeight);
   const bmr = mifflin({ ...profile, currentWeight: cw });
-  const factor = ACTIVITY.find((a) => a.k === profile.activity)?.f ?? 1.375;
-  const tdee = bmr * factor;
+  const tdee = measured > 0 ? measured : formulaTdee(profile, cw);
   const days = Math.max(1, Math.round((new Date(profile.goalDate) - new Date()) / 86400000)); // target date is fixed
 
   const override = !!profile.override;       // user acknowledged the risks of a faster pace
@@ -95,7 +103,7 @@ export function deriveTargets(profile, liveWeight) {
   const budget = Math.round(tdee + sign * adjust);
 
   return {
-    mode, bmr: round(bmr), tdee: round(tdee), budget, adjust: round(adjust),
+    mode, bmr: round(bmr), tdee: round(tdee), measured: measured > 0, budget, adjust: round(adjust),
     proteinTarget, days, lbsDelta: r1(lbsDelta), aggressive, override,
     liveWeight: r1(cw), adapted,
     cap: round(cap), paceLbWk: r1((adjust * 7) / 3500),
